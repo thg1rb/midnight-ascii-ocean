@@ -88,6 +88,21 @@ build.sh                        # Build the screen saver bundle
 build-settings.sh               # Build the companion application
 ```
 
+## Releasing
+
+[GitHub Actions](https://github.com/thg1rb/midnight-ascii-ocean/actions/workflows/release.yml) builds and publishes a release when a version tag is pushed to GitHub.
+
+For example, after committing the changes for the next version:
+
+```sh
+git tag -a v1.3.0 -m "Version 1.3.0"
+git push origin v1.3.0
+```
+
+The workflow uses the tag to set the version in both bundles, builds for Apple Silicon, verifies the code signatures, renders a preview, and publishes the ZIP and `SHA256SUMS.txt` with generated release notes. Tags such as `v1.3.0-rc.1` are published as prereleases.
+
+To test a build without publishing a release, open the **Build and release** workflow on the Actions tab and select **Run workflow**.
+
 ## Verification
 
 The renderer can be exercised without running a lock-screen session:

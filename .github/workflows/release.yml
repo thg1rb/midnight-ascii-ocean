@@ -1,0 +1,105 @@
+name: Build and release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to build and verify (no release is published)'
+        required: true
+        type: string
+        default: 'v1.2.0'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build macOS arm64
+    runs-on: macos-26
+    timeout-minutes: 15
+    env:
+      VERSION_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build, sign, and package
+        run: |
+          # Start after the three existing internal builds.
+          scripts/package-release.sh "$VERSION_TAG" "$((GITHUB_RUN_NUMBER + 3))" dist
+
+      - name: Verify renderer
+        run: |
+          mkdir -p build
+          xcrun swiftc -O Sources/OceanRenderer.swift Tests/RenderPreview.swift \
+            -framework AppKit -framework CoreText -framework IOKit \
+            -o build/render-preview
+          build/render-preview build/preview.png 640 400 1 1 clock 12h charging
+          test -s build/preview.png
+
+      - name: Upload verified release files
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-arm64-release
+          path: |
+            dist/*.zip
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish GitHub release
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download release files
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: macos-arm64-release
+          path: dist
+
+      - name: Verify checksum
+        working-directory: dist
+        run: sha256sum --check SHA256SUMS.txt
+
+      - name: Create release and attach binaries
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          archive="dist/midnight-ascii-ocean-$VERSION_TAG-macos-arm64.zip"
+          release_flags=()
+          if [[ "$VERSION_TAG" == *-* ]]; then
+            release_flags=(--prerelease --latest=false)
+          fi
+
+          if draft="$(gh release view "$VERSION_TAG" --json isDraft --jq '.isDraft' 2>/dev/null)"; then
+            if [[ "$draft" == false ]]; then
+              echo "Release $VERSION_TAG is already published."
+              exit 0
+            fi
+            # Resume an upload interrupted before a draft was published.
+            gh release upload "$VERSION_TAG" "$archive" dist/SHA256SUMS.txt --clobber
+            gh release edit "$VERSION_TAG" --draft=false "${release_flags[@]}"
+          else
+            gh release create "$VERSION_TAG" "$archive" dist/SHA256SUMS.txt \
+              --verify-tag \
+              --title "Midnight ASCII Ocean $VERSION_TAG" \
+              --notes "Download the macOS arm64 ZIP for the screen saver and companion Settings app. See the [installation guide](https://github.com/$GH_REPO#installation). Both bundles are ad-hoc signed and not Apple-notarized." \
+              --generate-notes "${release_flags[@]}"
+          fi
