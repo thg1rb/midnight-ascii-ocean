@@ -52,6 +52,12 @@ struct RenderPreview {
         if arguments.count > 6 { settings.showClock = arguments[6] == "clock" }
         if arguments.count > 7 { settings.useTwelveHourClock = arguments[7] == "12h" }
         let weather = arguments.count > 9 ? WeatherKind(rawValue: arguments[9]).map(WeatherSnapshot.example) : nil
+        if arguments.count > 10, let theme = OceanTheme(rawValue: arguments[10]) {
+            settings.theme = theme
+        }
+        if arguments.count > 11, let atmosphere = OceanAtmosphere(rawValue: arguments[11]) {
+            settings.atmosphere = atmosphere
+        }
         let start = CFAbsoluteTimeGetCurrent()
         for frame in 0..<60 {
             renderer.draw(in: context, bounds: bounds, time: 8 + Double(frame) / 30 * settings.speed, settings: settings, weather: weather)

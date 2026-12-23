@@ -44,7 +44,7 @@ final class WeatherArtwork {
     }
 
     func draw(in context: CGContext, width: Double, height: Double, time: Double,
-              weather: WeatherSnapshot, brightness: Double) {
+              weather: WeatherSnapshot, brightness: Double, theme: OceanTheme) {
         let scale = min(1, max(0.32, min(width / 1000, height / 650)))
         prepare(size: 10.8 * scale)
 
@@ -76,9 +76,11 @@ final class WeatherArtwork {
         defer { context.restoreGState() }
         for i in marks.indices where !marks[i].isEmpty {
             let color = palette[i]
-            context.setFillColor(CGColor(red: min(1, color.0 * brightness),
-                                         green: min(1, color.1 * brightness),
-                                         blue: min(1, color.2 * brightness), alpha: 1))
+            let tint = theme == .midnight
+                ? CGColor(srgbRed: min(1, color.0 * brightness), green: min(1, color.1 * brightness),
+                          blue: min(1, color.2 * brightness), alpha: 1)
+                : theme.shade([0.20, 0.32, 0.46, 0.62, 0.80][i], brightness: brightness)
+            context.setFillColor(tint)
             CTFontDrawGlyphs(font, marks[i], positions[i], marks[i].count, context)
         }
     }

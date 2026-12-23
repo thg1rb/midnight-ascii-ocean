@@ -8,6 +8,7 @@ struct WeatherAndSyncTest {
         let migrated = try JSONDecoder().decode(OceanSettings.self, from: legacy)
         precondition(migrated.showClock && migrated.useTwelveHourClock && migrated.showBattery)
         precondition(!migrated.dynamicWeather && migrated.syncMonitors && migrated.energySaver)
+        precondition(migrated.theme == .midnight && migrated.atmosphere == .classic)
         var enabled = migrated
         enabled.dynamicWeather = true
         precondition(!enabled.validated().dynamicWeather)
@@ -29,15 +30,42 @@ struct WeatherAndSyncTest {
             precondition(first != next, "An advancing phase must animate the scene")
         }
 
+        let old = try JSONDecoder().decode(OceanSettings.self, from: Data(#"{"dynamicWeather":true,"weatherLocation":{"name":"Test city","latitude":13.75,"longitude":100.5},"theme":"unknown"}"#.utf8))
+        precondition(old.dynamicWeather && old.weatherLocation?.name == "Test city" && old.theme == .midnight)
+        for preset in OceanPreset.allCases {
+            let selected = preset.applying(to: enabled)
+            precondition(OceanPreset.matching(selected) == preset)
+            precondition(selected.weatherLocation == enabled.weatherLocation && selected.showClock == enabled.showClock)
+            precondition(selected.syncMonitors == enabled.syncMonitors && selected.energySaver == enabled.energySaver)
+            precondition(!selected.dynamicWeather)
+            let stored = try JSONDecoder().decode(OceanSettings.self, from: JSONEncoder().encode(selected))
+            precondition(stored == selected)
+        }
+        let baseline = render(time: 27, settings: settings, weather: nil)
+        var images = Set<Data>()
+        for theme in OceanTheme.allCases {
+            var themed = settings
+            themed.theme = theme
+            let image = render(time: 27, settings: themed, weather: nil)
+            precondition(images.insert(image).inserted, "Each theme must have a distinct render")
+        }
+        var rainy = settings
+        rainy.atmosphere = .rain
+        precondition(render(time: 27, settings: rainy, weather: nil) != baseline)
+        rainy.dynamicWeather = true
+        rainy.weatherLocation = enabled.weatherLocation
+        precondition(render(time: 27, settings: rainy, weather: nil) == baseline)
+        let staticRain = OceanPreset.rainyOcean.applying(to: settings)
+        precondition(staticRain.atmosphere == .rain && staticRain.theme == .deepOcean)
         precondition(WeatherService.shared.snapshot(enabled: false, location: enabled.weatherLocation) == nil)
-        print("PASS: settings migration, weather classification, and deterministic synchronized animation")
+        print("PASS: settings migration, weather classification, deterministic synchronized animation, themes, and presets")
 
         if CommandLine.arguments.contains("--live") {
             try liveWeatherCheck()
         }
     }
 
-    private static func render(time: Double, settings: OceanSettings, weather: WeatherSnapshot) -> Data {
+    private static func render(time: Double, settings: OceanSettings, weather: WeatherSnapshot?) -> Data {
         let width = 640
         let height = 400
         let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,

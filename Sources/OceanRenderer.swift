@@ -3,6 +3,110 @@ import CoreText
 import QuartzCore
 import IOKit.ps
 
+typealias OceanRGB = SIMD3<Double>
+
+enum OceanTheme: String, Codable, CaseIterable {
+    case midnight, moonlight, aurora, deepOcean, deepPurple, monochrome
+
+    var title: String {
+        switch self {
+        case .midnight: return "Midnight"
+        case .moonlight: return "Moonlight"
+        case .aurora: return "Aurora"
+        case .deepOcean: return "Deep Ocean"
+        case .deepPurple: return "Deep Purple"
+        case .monochrome: return "Monochrome"
+        }
+    }
+
+    private var palette: [OceanRGB] {
+        switch self {
+        case .midnight:
+            return [OceanRGB(0.008, 0.025, 0.061), OceanRGB(0.025, 0.110, 0.290),
+                    OceanRGB(0.045, 0.255, 0.520), OceanRGB(0.075, 0.500, 0.680),
+                    OceanRGB(0.250, 0.760, 0.820), OceanRGB(0.570, 0.865, 0.880),
+                    OceanRGB(0.875, 0.963, 0.990)]
+        case .moonlight:
+            return [OceanRGB(0.018, 0.027, 0.050), OceanRGB(0.075, 0.095, 0.160),
+                    OceanRGB(0.164, 0.240, 0.360), OceanRGB(0.345, 0.460, 0.590),
+                    OceanRGB(0.630, 0.740, 0.830), OceanRGB(0.840, 0.901, 0.950),
+                    OceanRGB(0.960, 0.980, 1)]
+        case .aurora:
+            return [OceanRGB(0.006, 0.027, 0.058), OceanRGB(0.018, 0.120, 0.190),
+                    OceanRGB(0.045, 0.330, 0.370), OceanRGB(0.100, 0.650, 0.480),
+                    OceanRGB(0.310, 0.875, 0.680), OceanRGB(0.580, 0.780, 0.960),
+                    OceanRGB(0.880, 0.890, 1)]
+        case .deepOcean:
+            return [OceanRGB(0.007, 0.012, 0.060), OceanRGB(0.035, 0.055, 0.240),
+                    OceanRGB(0.085, 0.125, 0.510), OceanRGB(0.170, 0.305, 0.800),
+                    OceanRGB(0.340, 0.560, 0.990), OceanRGB(0.585, 0.790, 1),
+                    OceanRGB(0.880, 0.950, 1)]
+        case .deepPurple:
+            return [OceanRGB(0.035, 0.007, 0.055), OceanRGB(0.130, 0.028, 0.240),
+                    OceanRGB(0.292, 0.078, 0.475), OceanRGB(0.490, 0.220, 0.690),
+                    OceanRGB(0.720, 0.455, 0.915), OceanRGB(0.865, 0.690, 0.980),
+                    OceanRGB(0.960, 0.895, 1)]
+        case .monochrome:
+            return [0.024, 0.13, 0.28, 0.50, 0.74, 0.88, 0.98].map {
+                OceanRGB(repeating: $0)
+            }
+        }
+    }
+
+    func shade(_ value: Double, brightness: Double = 1) -> CGColor {
+        let stops = [0.00, 0.18, 0.36, 0.58, 0.78, 0.92, 1.00]
+        let palette = self.palette
+        let t = min(1, max(0, value))
+        let upper = stops.indices.dropFirst().first(where: { t <= stops[$0] }) ?? stops.count - 1
+        let lower = upper - 1
+        let mix = (t - stops[lower]) / (stops[upper] - stops[lower])
+        let rgb = (palette[lower] + (palette[upper] - palette[lower]) * mix) * brightness
+        return CGColor(srgbRed: min(1, rgb.x), green: min(1, rgb.y), blue: min(1, rgb.z), alpha: 1)
+    }
+}
+
+enum OceanPreset: String, CaseIterable {
+    case classic, calmNight, rainyOcean, aurora, moonlight, deepOcean
+
+    var title: String {
+        switch self {
+        case .classic: return "Classic Midnight"
+        case .calmNight: return "Calm Night"
+        case .rainyOcean: return "Rainy Ocean"
+        case .aurora: return "Aurora"
+        case .moonlight: return "Moonlight"
+        case .deepOcean: return "Deep Ocean"
+        }
+    }
+
+    private var appearance: (OceanTheme, OceanAtmosphere, Double, Double, Double) {
+        switch self {
+        case .classic: return (.midnight, .classic, 0.72, 1.0, 1.0)
+        case .calmNight: return (.midnight, .clearNight, 0.40, 0.92, 0.84)
+        case .rainyOcean: return (.deepOcean, .rain, 0.86, 0.91, 0.96)
+        case .aurora: return (.aurora, .clearNight, 0.55, 0.86, 1.08)
+        case .moonlight: return (.moonlight, .clearNight, 0.48, 1.06, 0.90)
+        case .deepOcean: return (.deepOcean, .classic, 0.65, 0.78, 1.05)
+        }
+    }
+
+    func applying(to settings: OceanSettings) -> OceanSettings {
+        var result = settings
+        let (theme, scene, speed, size, brightness) = appearance
+        result.theme = theme
+        result.atmosphere = scene
+        result.speed = speed
+        result.glyphSize = size
+        result.brightness = brightness
+        result.dynamicWeather = false
+        return result
+    }
+
+    static func matching(_ settings: OceanSettings) -> OceanPreset? {
+        allCases.first { $0.applying(to: settings) == settings }
+    }
+}
+
 struct OceanSettings: Equatable, Codable {
     var speed: Double = 0.72
     var glyphSize: Double = 1.0
@@ -14,17 +118,20 @@ struct OceanSettings: Equatable, Codable {
     var weatherLocation: WeatherLocation? = nil
     var syncMonitors: Bool = true
     var energySaver: Bool = true
+    var theme: OceanTheme = .midnight
+    var atmosphere: OceanAtmosphere = .classic
 
     // Older settings records do not have the clock format or battery fields.
     private enum CodingKeys: String, CodingKey {
         case speed, glyphSize, brightness, showClock, useTwelveHourClock, showBattery
-        case dynamicWeather, weatherLocation, syncMonitors, energySaver
+        case dynamicWeather, weatherLocation, syncMonitors, energySaver, theme, atmosphere
     }
 
     init(speed: Double = 0.72, glyphSize: Double = 1.0, brightness: Double = 1.0,
          showClock: Bool = false, useTwelveHourClock: Bool = false, showBattery: Bool = true,
          dynamicWeather: Bool = false, weatherLocation: WeatherLocation? = nil,
-         syncMonitors: Bool = true, energySaver: Bool = true) {
+         syncMonitors: Bool = true, energySaver: Bool = true,
+         theme: OceanTheme = .midnight, atmosphere: OceanAtmosphere = .classic) {
         self.speed = speed
         self.glyphSize = glyphSize
         self.brightness = brightness
@@ -35,6 +142,8 @@ struct OceanSettings: Equatable, Codable {
         self.weatherLocation = weatherLocation
         self.syncMonitors = syncMonitors
         self.energySaver = energySaver
+        self.theme = theme
+        self.atmosphere = atmosphere
     }
 
     init(from decoder: Decoder) throws {
@@ -49,7 +158,9 @@ struct OceanSettings: Equatable, Codable {
             dynamicWeather: try container.decodeIfPresent(Bool.self, forKey: .dynamicWeather) ?? false,
             weatherLocation: try container.decodeIfPresent(WeatherLocation.self, forKey: .weatherLocation),
             syncMonitors: try container.decodeIfPresent(Bool.self, forKey: .syncMonitors) ?? true,
-            energySaver: try container.decodeIfPresent(Bool.self, forKey: .energySaver) ?? true
+            energySaver: try container.decodeIfPresent(Bool.self, forKey: .energySaver) ?? true,
+            theme: (try? container.decode(OceanTheme.self, forKey: .theme)) ?? .midnight,
+            atmosphere: (try? container.decode(OceanAtmosphere.self, forKey: .atmosphere)) ?? .classic
         )
     }
 
@@ -74,7 +185,9 @@ struct OceanSettings: Equatable, Codable {
             dynamicWeather: dynamicWeather && weatherLocation?.isValid == true,
             weatherLocation: weatherLocation?.isValid == true ? weatherLocation : nil,
             syncMonitors: syncMonitors,
-            energySaver: energySaver
+            energySaver: energySaver,
+            theme: theme,
+            atmosphere: atmosphere
         )
     }
 }
@@ -177,16 +290,6 @@ final class OceanRenderer {
 
     private let characters = Array(" .,:;~-+=*#%@".utf16)
     private let colorCount = 48
-    private let paletteStops: [(Double, Double, Double, Double)] = [
-        (0.00, 0.008, 0.025, 0.061),
-        (0.18, 0.025, 0.110, 0.290),
-        (0.36, 0.045, 0.255, 0.520),
-        (0.58, 0.075, 0.500, 0.680),
-        (0.78, 0.250, 0.760, 0.820),
-        (0.92, 0.570, 0.865, 0.880),
-        (1.00, 0.875, 0.963, 0.990)
-    ]
-
     private var lastFontSize: CGFloat = 0
     private var font: CTFont?
     private var glyphs: [CGGlyph] = []
@@ -218,6 +321,8 @@ final class OceanRenderer {
     private var cachedBatteryBrightness = -1.0
     private var colors: [CGColor] = []
     private var lastBrightness: Double = -1
+    private var lastTheme: OceanTheme?
+    private var statusTheme: OceanTheme = .midnight
     private let clockFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
@@ -256,24 +361,12 @@ final class OceanRenderer {
         descent = CTFontGetDescent(mono)
     }
 
-    private func prepareColors(brightness: Double) {
-        guard colors.isEmpty || abs(brightness - lastBrightness) > 0.001 else { return }
+    private func prepareColors(brightness: Double, theme: OceanTheme) {
+        guard colors.isEmpty || lastTheme != theme || abs(brightness - lastBrightness) > 0.001 else { return }
         lastBrightness = brightness
-        let space = CGColorSpace(name: CGColorSpace.sRGB)!
-        colors = (0..<colorCount).map { index in
-            let t = Double(index) / Double(colorCount - 1)
-            var a = paletteStops[0]
-            var b = paletteStops[1]
-            for i in 1..<paletteStops.count {
-                a = paletteStops[i - 1]
-                b = paletteStops[i]
-                if t <= b.0 { break }
-            }
-            let mix = (t - a.0) / (b.0 - a.0)
-            let red = min(1, (a.1 + (b.1 - a.1) * mix) * brightness)
-            let green = min(1, (a.2 + (b.2 - a.2) * mix) * brightness)
-            let blue = min(1, (a.3 + (b.3 - a.3) * mix) * brightness)
-            return CGColor(colorSpace: space, components: [red, green, blue, 1])!
+        lastTheme = theme
+        colors = (0..<colorCount).map {
+            theme.shade(Double($0) / Double(colorCount - 1), brightness: brightness)
         }
     }
 
@@ -360,9 +453,17 @@ final class OceanRenderer {
         return Cell(glyph: glyph, shade: min(colorCount - 1, Int(shade * Double(colorCount - 1))))
     }
 
-    func draw(in context: CGContext, bounds: CGRect, time: Double, settings: OceanSettings, weather: WeatherSnapshot? = nil) {
+    func draw(in context: CGContext, bounds: CGRect, time: Double, settings: OceanSettings, weather: WeatherSnapshot? = nil, transitionWeather: Bool = true) {
         guard bounds.width > 1, bounds.height > 1 else { return }
         let settings = settings.validated()
+        let liveWeather = weather
+        let weather = liveWeather ?? (settings.dynamicWeather ? nil : settings.atmosphere.snapshot)
+        if statusTheme != settings.theme {
+            statusTheme = settings.theme
+            cachedClockLine = nil
+            cachedBatteryLine = nil
+            cachedWeatherLine = nil
+        }
         context.saveGState()
         defer { context.restoreGState() }
         context.setFillColor(CGColor(gray: 0, alpha: 1))
@@ -382,7 +483,7 @@ final class OceanRenderer {
         let targetHeight = weather?.waveHeight ?? 1
         let targetBrightness = weather?.oceanBrightness ?? 1
         let targetWind = min(1, max(0, ((weather?.windSpeed ?? 0) - 8) / 45))
-        if let previous = lastWeatherTime {
+        if transitionWeather, let previous = lastWeatherTime {
             let fraction = min(1, max(0, abs(time - previous) * 0.7))
             waveHeight += (targetHeight - waveHeight) * fraction
             seaBrightness += (targetBrightness - seaBrightness) * fraction
@@ -393,7 +494,7 @@ final class OceanRenderer {
             windMotion = targetWind
         }
         lastWeatherTime = time
-        prepareColors(brightness: settings.brightness * seaBrightness)
+        prepareColors(brightness: settings.brightness * seaBrightness, theme: settings.theme)
         guard let font else { return }
 
         let stepX = Double(cellWidth)
@@ -454,9 +555,9 @@ final class OceanRenderer {
 
         if let weather {
             weatherArtwork.draw(in: context, width: width, height: height, time: time,
-                                weather: weather, brightness: settings.brightness)
+                                weather: weather, brightness: settings.brightness, theme: settings.theme)
         }
-        drawStatus(in: context, width: width, height: height, settings: settings, weather: weather)
+        drawStatus(in: context, width: width, height: height, settings: settings, weather: liveWeather)
     }
 
     private func drawStatus(in context: CGContext, width: Double, height: Double,
@@ -486,7 +587,9 @@ final class OceanRenderer {
                 cachedClockLine = nil
             }
             if cachedClockLine == nil || cachedClockSize != size || cachedClockBrightness != settings.brightness {
-                let color = statusColor(0.48, 0.79, 0.87, brightness: settings.brightness)
+                let color = settings.theme == .midnight
+                    ? statusColor(0.48, 0.79, 0.87, brightness: settings.brightness)
+                    : settings.theme.shade(0.86, brightness: settings.brightness)
                 cachedClockLine = makeLine(cachedClock, size: size, color: color)
                 cachedClockSize = size
                 cachedClockBrightness = settings.brightness
@@ -504,7 +607,9 @@ final class OceanRenderer {
         }
         if let weather {
             let labelSize = max(4.5, min(12, width / 100))
-            let color = statusColor(0.25, 0.52, 0.61, brightness: settings.brightness)
+            let color = settings.theme == .midnight
+                ? statusColor(0.25, 0.52, 0.61, brightness: settings.brightness)
+                : settings.theme.shade(0.65, brightness: settings.brightness)
             if cachedWeatherLine == nil || cachedWeatherText != weather.statusText ||
                 cachedWeatherSize != labelSize || cachedWeatherBrightness != settings.brightness {
                 cachedWeatherLine = makeLine(weather.statusText, size: labelSize, color: color)
@@ -544,9 +649,14 @@ final class OceanRenderer {
     private func drawBattery(_ battery: BatteryStatus, in context: CGContext, width: Double,
                              centerY: Double, size: Double, brightness: Double) {
         let charging = battery.state == .charging
-        let color = charging
-            ? statusColor(0.41, 0.88, 0.77, brightness: brightness)
-            : statusColor(0.38, 0.67, 0.76, brightness: brightness)
+        let color: CGColor
+        if statusTheme == .midnight {
+            color = charging
+                ? statusColor(0.41, 0.88, 0.77, brightness: brightness)
+                : statusColor(0.38, 0.67, 0.76, brightness: brightness)
+        } else {
+            color = statusTheme.shade(charging ? 0.88 : 0.72, brightness: brightness)
+        }
         if cachedBatteryLine == nil || cachedBatteryStatus != battery || cachedBatterySize != size || cachedBatteryBrightness != brightness {
             cachedBatteryLine = makeLine("\(battery.percentage)%  ·  \(battery.state.label)", size: size, color: color)
             cachedBatteryStatus = battery
@@ -599,7 +709,9 @@ final class OceanRenderer {
             bolt.addLine(to: CGPoint(x: x + h * 0.28, y: centerY + h * 0.04))
             bolt.addLine(to: CGPoint(x: x + h * 0.01, y: centerY + h * 0.04))
             bolt.closeSubpath()
-            context.setFillColor(statusColor(0.88, 1, 0.96, brightness: brightness))
+            context.setFillColor(statusTheme == .midnight
+                ? statusColor(0.88, 1, 0.96, brightness: brightness)
+                : statusTheme.shade(1, brightness: brightness))
             context.addPath(bolt)
             context.fillPath()
         }

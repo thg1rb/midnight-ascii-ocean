@@ -8,7 +8,8 @@ A native macOS screen saver that turns a moving, three-dimensional ocean into AS
 
 - A real-time procedural 3D ocean rendered with ASCII characters and a midnight-inspired color palette.
 - Calm, continuous motion at a target of 30 frames per second.
-- Adjustable wave speed, character size, and brightness.
+- Six color themes, six curated presets, and adjustable wave speed, character size, and brightness.
+- A redesigned Settings interface with an animated live preview, palette swatches, and dedicated Appearance, Weather, Displays, and Performance sections.
 - Optional digital clock with seconds, in 24-hour or 12-hour (AM/PM) format.
 - Optional live battery indicator showing charge level and charging status. On Macs without a detectable internal battery, the indicator stays hidden.
 - Display-aware sizing for Retina and multiple connected monitors, with synchronized wave motion.
@@ -49,10 +50,10 @@ The ocean responds to the current weather in a city you choose. Clear skies have
 ### Enable weather
 
 1. Open the companion **Midnight ASCII Ocean Settings** application (or the native Options sheet).
-2. Enable **Dynamic Weather**, search for your city, then choose the matching result.
+2. Open **Weather**, enable **Dynamic Weather**, search for your city, then choose the matching result.
 3. Select **Done**. The active screen saver refreshes its weather roughly every 15 minutes and adapts the scene.
 
-Weather is off by default. The saver uses only the city you explicitly select; it does not access Location Services. City searches and forecast coordinates are sent to [Open-Meteo](https://open-meteo.com/) when weather is enabled. A recent forecast is cached for up to two hours so transient connection failures do not interrupt the animation. If weather data become unavailable, the calm ocean continues without weather effects.
+Weather is off by default. You can also choose a fixed ASCII atmosphere (including rain or snow) that works offline. The saver uses only the city you explicitly select; it does not access Location Services. City searches and forecast coordinates are sent to [Open-Meteo](https://open-meteo.com/) when weather is enabled. A recent forecast is cached for up to two hours so transient connection failures do not interrupt the animation. If weather data become unavailable, the calm ocean continues without weather effects.
 
 Weather data are provided by [Open-Meteo](https://open-meteo.com/) under the [CC BY 4.0 data license](https://open-meteo.com/en/license). The hosted free API is for non-commercial use; commercial deployments must follow the provider's API terms.
 
@@ -79,10 +80,29 @@ The release is signed ad hoc and is not notarized by Apple. The release includes
 
 ## Customize
 
-Choose **Options** beside Midnight ASCII Ocean in System Settings, or launch **Midnight ASCII Ocean Settings** from Applications.
+Choose **Options** beside Midnight ASCII Ocean in System Settings, or launch **Midnight ASCII Ocean Settings** from Applications. The four sections group appearance, weather, connected displays, and performance preferences. The live preview uses the same animated renderer as the screen saver at 15 FPS; any edits appear immediately. Use **Pause** to hold the wave motion while adjusting options, **Done** to save, or **Cancel** to discard your edits.
+
+### Color themes
+
+| Midnight | Moonlight |
+| --- | --- |
+| ![Deep blue and teal Midnight palette](docs/images/theme-midnight.png) | ![Silvery blue Moonlight palette](docs/images/theme-moonlight.png) |
+| **Aurora** | **Deep Ocean** |
+| ![Mint and turquoise Aurora palette](docs/images/theme-aurora.png) | ![Rich blue Deep Ocean palette](docs/images/theme-deep-ocean.png) |
+| **Deep Purple** | **Monochrome** |
+| ![Violet Deep Purple palette](docs/images/theme-deep-purple.png) | ![Grayscale Monochrome palette](docs/images/theme-monochrome.png) |
+
+### Presets
+
+Choose Classic Midnight, Calm Night, Rainy Ocean, Aurora, Moonlight, or Deep Ocean to apply a coordinated palette, motion, character density, brightness, and fixed atmosphere. Presets switch to an offline scene while preserving your selected weather city and existing clock, battery, display, and energy settings. You can re-enable Dynamic Weather in the Weather section, or customize any individual option.
+
+### Settings reference
 
 | Setting | Description |
 | --- | --- |
+| Color theme | Select one of six palettes for the waves, weather artwork, clock, and battery indicator. |
+| Preset | Apply a coordinated appearance and motion profile. |
+| Atmosphere | Choose Classic, Clear Night, Cloudy, Fog, Rain, Snow, or Thunderstorm when Dynamic Weather is disabled. |
 | Wave speed | Control the pace of the moving ocean. |
 | Character size | Adjust the scale and density of ASCII characters. |
 | Brightness | Change the intensity of the wave and status colors. |
@@ -91,9 +111,9 @@ Choose **Options** beside Midnight ASCII Ocean in System Settings, or launch **M
 | Synchronize wave motion across displays | Keep the ocean and weather animation on the same monotonic clock when displays have different sizes or start at different times. |
 | Reduce frame rate on battery or in Low Power Mode | Use 20 FPS on battery or in Low Power Mode, and 30 FPS on external power. |
 | Dynamic Weather | Choose a city and enable or disable weather-driven ASCII graphics. |
-| Restore Defaults | Reset the options to the original preset. |
+| Restore Defaults | Reset all settings to their original defaults. |
 
-Select **Done** to save the settings. The companion app is especially helpful when macOS's built-in screen saver Options sheet fails to open or apply changes.
+The companion app is especially helpful when macOS's built-in screen saver Options sheet fails to open or apply changes.
 
 ## Build from source
 
@@ -133,11 +153,11 @@ build-settings.sh               # Build the companion application
 For example, after committing the changes for the next version:
 
 ```sh
-git tag -a v1.3.0 -m "Version 1.3.0"
-git push origin v1.3.0
+git tag -a v1.4.0 -m "Version 1.4.0"
+git push origin v1.4.0
 ```
 
-The workflow uses the tag to set the version in both bundles, builds for Apple Silicon, verifies the code signatures, renders a preview, and publishes the ZIP and `SHA256SUMS.txt` with generated release notes. Tags such as `v1.3.0-rc.1` are published as prereleases.
+The workflow uses the tag to set the version in both bundles, builds for Apple Silicon, verifies the code signatures, renders a preview, and publishes the ZIP and `SHA256SUMS.txt` with generated release notes. Tags such as `v1.4.0-rc.1` are published as prereleases.
 
 To test a build without publishing a release, open the **Build and release** workflow on the Actions tab and select **Run workflow**.
 
@@ -155,7 +175,9 @@ build/render-preview build/preview.png 1512 982 1 1 clock 24h actual
 
 The battery argument can also be `charging`, `connected`, or `none`. Pass `12h` instead of `24h` for AM/PM. Add a final weather argument such as `clear`, `cloudy`, `fog`, `rain`, `snow`, or `storm` to render an illustrative weather scene.
 
-The deterministic weather and synchronization check also validates settings migration:
+Optionally follow the weather argument with a theme (`midnight`, `moonlight`, `aurora`, `deepOcean`, `deepPurple`, or `monochrome`) and an offline atmosphere (`classic`, `clearNight`, `cloudy`, `fog`, `rain`, `snow`, or `storm`). Use `none` for the weather argument when rendering a fixed atmosphere.
+
+The deterministic weather and synchronization check also validates settings migration, color themes, and presets:
 
 ```sh
 xcrun swiftc -O Sources/Weather.swift Sources/WeatherArtwork.swift Sources/OceanRenderer.swift Tests/WeatherAndSyncTest.swift \
@@ -166,7 +188,7 @@ build/weather-sync-test
 
 Run `build/weather-sync-test --live` to additionally test city lookup and the live forecast API.
 
-`Tests/BundleSmokeTest.m` additionally checks the screen saver bundle, animation lifecycle, settings controls, resizing, and full-size views across connected displays. It temporarily changes screen saver options and restores the original values. To run it after building the bundle:
+`Tests/BundleSmokeTest.m` additionally checks the screen saver bundle, animation lifecycle, settings controls, live preview, preset selection, resizing, and full-size views across connected displays. It temporarily changes screen saver options and restores the original values. To run it after building the bundle:
 
 ```sh
 xcrun clang -fobjc-arc -O2 -framework AppKit -framework ScreenSaver \

@@ -26,6 +26,40 @@ enum WeatherKind: String, CaseIterable, Sendable {
     }
 }
 
+/// An offline scene selected by the user. It supplies visual parameters only;
+/// no simulated temperature or forecast attribution is shown for these scenes.
+enum OceanAtmosphere: String, Codable, CaseIterable {
+    case classic, clearNight, cloudy, fog, rain, snow, storm
+
+    var title: String {
+        switch self {
+        case .classic: return "Classic sky"
+        case .clearNight: return "Clear night"
+        case .cloudy: return "Cloud banks"
+        case .fog: return "Fog"
+        case .rain: return "Rain"
+        case .snow: return "Snow"
+        case .storm: return "Thunderstorm"
+        }
+    }
+
+    var snapshot: WeatherSnapshot? {
+        let conditions: (Int, Double, Double, Double)
+        switch self {
+        case .classic: return nil
+        case .clearNight: conditions = (0, 7, 8, 0)
+        case .cloudy: conditions = (3, 12, 82, 0)
+        case .fog: conditions = (45, 5, 55, 0)
+        case .rain: conditions = (63, 24, 90, 1.8)
+        case .snow: conditions = (73, 12, 70, 0.7)
+        case .storm: conditions = (95, 48, 100, 4.7)
+        }
+        return WeatherSnapshot(temperature: 0, windSpeed: conditions.1,
+                               cloudCover: conditions.2, precipitation: conditions.3,
+                               code: conditions.0, isDay: false)
+    }
+}
+
 struct WeatherSnapshot: Codable, Equatable, Sendable {
     let temperature: Double
     let windSpeed: Double
@@ -172,8 +206,15 @@ final class WeatherService {
         let fetchedAt: Date
     }
 
+    private let persistCache: Bool
+
+    init(persistCache: Bool = true) {
+        self.persistCache = persistCache
+    }
+
     private var cacheURL: URL? {
-        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
+        guard persistCache else { return nil }
+        return FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
             .appendingPathComponent("Midnight ASCII Ocean", isDirectory: true)
             .appendingPathComponent("weather.json")
     }

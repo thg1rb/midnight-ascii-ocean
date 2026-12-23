@@ -105,10 +105,132 @@ enum OceanPreferences {
     }
 }
 
+/// Renders the live scene from draft preferences, independently of any active screen saver.
+private final class OceanPreviewView: NSView {
+    private let renderer = OceanRenderer()
+    private let weatherService = WeatherService(persistCache: false)
+    private var settings = OceanSettings.standard
+    private var weather: WeatherSnapshot?
+    private var timer: Timer?
+    private var lastTick = 0.0
+    private var lastWeatherCheck = 0.0
+    private var phase = 7.2
+    private(set) var paused = false
+    var statusChanged: ((String) -> Void)?
+    private var lastStatus = ""
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.cornerRadius = 12
+        layer?.masksToBounds = true
+        layer?.backgroundColor = NSColor.black.cgColor
+        setAccessibilityRole(.image)
+        setAccessibilityLabel("Animated ocean live preview")
+        identifier = NSUserInterfaceItemIdentifier("ocean-live-preview")
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func update(_ settings: OceanSettings) {
+        self.settings = settings
+        refreshWeather()
+        needsDisplay = true
+    }
+
+    func start() {
+        guard timer == nil else { return }
+        lastTick = ProcessInfo.processInfo.systemUptime
+        lastWeatherCheck = 0
+        let timer = Timer(timeInterval: 1.0 / 15.0, repeats: true) { [weak self] _ in
+            self?.tick()
+        }
+        self.timer = timer
+        RunLoop.main.add(timer, forMode: .common)
+        needsDisplay = true
+    }
+
+    func stop() {
+        timer?.invalidate()
+        timer = nil
+        _ = weatherService.snapshot(enabled: false, location: nil)
+        weather = nil
+    }
+
+    func togglePause() {
+        paused.toggle()
+        lastTick = ProcessInfo.processInfo.systemUptime
+        start()
+        updateStatus()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil { stop() }
+    }
+
+    private func tick() {
+        guard window != nil, !isHiddenOrHasHiddenAncestor else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        if !paused {
+            phase += min(0.1, max(0, now - lastTick)) * settings.speed
+        }
+        lastTick = now
+        if now - lastWeatherCheck >= 1 {
+            refreshWeather()
+            lastWeatherCheck = now
+        }
+        if !paused { needsDisplay = true }
+    }
+
+    private func refreshWeather() {
+        let next = weatherService.snapshot(enabled: settings.dynamicWeather, location: settings.weatherLocation)
+        if next != weather {
+            weather = next
+            needsDisplay = true
+        }
+        updateStatus()
+    }
+
+    private func updateStatus() {
+        let status: String
+        if settings.dynamicWeather {
+            if settings.weatherLocation == nil {
+                status = "Choose a city to preview live weather."
+            } else if let weather {
+                status = "Live weather · \(weather.kind.title)"
+            } else {
+                status = "Waiting for live weather…"
+            }
+        } else {
+            status = "\(settings.theme.title) · \(settings.atmosphere.title)"
+        }
+        let text = paused ? "Paused — \(status)" : status
+        if text != lastStatus {
+            lastStatus = text
+            statusChanged?(text)
+        }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let context = NSGraphicsContext.current?.cgContext else { return }
+        renderer.draw(in: context, bounds: bounds, time: phase, settings: settings, weather: weather, transitionWeather: false)
+    }
+
+    deinit { timer?.invalidate() }
+}
+
 final class OceanOptionsController: NSObject, NSWindowDelegate {
     let window: NSWindow
     var didSave: ((OceanSettings) -> Void)?
     private let standalone: Bool
+    private let preview = OceanPreviewView(frame: .zero)
+    private let previewStatus = NSTextField(labelWithString: "")
+    private let pauseButton = NSButton(title: "Pause", target: nil, action: nil)
+
+    private let presetPopup = NSPopUpButton()
+    private let themePopup = NSPopUpButton()
+    private let atmospherePopup = NSPopUpButton()
     private let clockSwitch = NSButton(checkboxWithTitle: "Show clock", target: nil, action: nil)
     private let clockFormat = NSPopUpButton()
     private let batterySwitch = NSButton(checkboxWithTitle: "Show battery status", target: nil, action: nil)
@@ -119,10 +241,12 @@ final class OceanOptionsController: NSObject, NSWindowDelegate {
     private let searchButton = NSButton(title: "Search", target: nil, action: nil)
     private let locationPopup = NSPopUpButton()
     private let weatherStatus = NSTextField(labelWithString: "")
+    private let sectionSelector = NSSegmentedControl(labels: ["Appearance", "Weather", "Displays", "Performance"],
+                                                      trackingMode: .selectOne, target: nil, action: nil)
+    private var sections: [NSView] = []
     private var locations: [WeatherLocation] = []
     private var locationTask: URLSessionDataTask?
     private var searchGeneration = 0
-
 
     private let speedSlider = NSSlider(
         value: OceanSettings.standard.speed,
@@ -146,7 +270,7 @@ final class OceanOptionsController: NSObject, NSWindowDelegate {
     init(standalone: Bool = false) {
         self.standalone = standalone
         window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 560, height: 560),
+            contentRect: NSRect(x: 0, y: 0, width: 900, height: 570),
             styleMask: standalone ? [.titled, .closable] : [.titled], backing: .buffered, defer: false
         )
         super.init()
@@ -159,69 +283,139 @@ final class OceanOptionsController: NSObject, NSWindowDelegate {
 
     func reload() {
         setControls(OceanPreferences.load(force: true))
+        preview.start()
+    }
+
+    private func vertical(_ views: [NSView], spacing: CGFloat = 12) -> NSStackView {
+        let stack = NSStackView(views: views)
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = spacing
+        for item in views {
+            item.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        }
+        return stack
+    }
+
+    private func detail(_ string: String) -> NSTextField {
+        let field = NSTextField(wrappingLabelWithString: string)
+        field.font = .systemFont(ofSize: 12)
+        field.textColor = .secondaryLabelColor
+        return field
+    }
+
+    private func separator() -> NSBox {
+        let box = NSBox()
+        box.boxType = .separator
+        return box
+    }
+
+    private func labeledRow(_ title: String, _ control: NSView, value: NSView? = nil) -> NSStackView {
+        let label = NSTextField(labelWithString: title)
+        label.font = .systemFont(ofSize: 13, weight: .medium)
+        label.widthAnchor.constraint(equalToConstant: 108).isActive = true
+        control.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        var views = [label, control] as [NSView]
+        if let value { views.append(value) }
+        let row = NSStackView(views: views)
+        row.alignment = .centerY
+        row.spacing = 10
+        return row
+    }
+
+    private func sliderRow(_ title: String, _ slider: NSSlider, _ value: NSTextField) -> NSStackView {
+        slider.target = self
+        slider.action = #selector(controlChanged)
+        slider.isContinuous = true
+        slider.setAccessibilityLabel(title)
+        value.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+        value.textColor = .secondaryLabelColor
+        value.alignment = .right
+        value.widthAnchor.constraint(equalToConstant: 45).isActive = true
+        return labeledRow(title, slider, value: value)
+    }
+
+    private func themeSwatch(_ theme: OceanTheme) -> NSImage {
+        NSImage(size: NSSize(width: 36, height: 12), flipped: false) { rect in
+            guard let context = NSGraphicsContext.current?.cgContext else { return false }
+            let path = CGPath(roundedRect: rect, cornerWidth: 3, cornerHeight: 3, transform: nil)
+            context.addPath(path)
+            context.clip()
+            for index in 0..<6 {
+                context.setFillColor(theme.shade(Double(index + 1) / 6))
+                context.fill(CGRect(x: CGFloat(index) * 6, y: 0, width: 6, height: 12))
+            }
+            return true
+        }
     }
 
     private func buildContent() {
         let container = NSView()
         window.contentView = container
+
         let title = NSTextField(labelWithString: "Midnight ASCII Ocean")
-        title.font = .systemFont(ofSize: 20, weight: .semibold)
-        title.textColor = .labelColor
-        let subtitle = NSTextField(labelWithString: "Adjust the motion and appearance of your ocean.")
-        subtitle.font = .systemFont(ofSize: 12)
-        subtitle.textColor = .secondaryLabelColor
+        title.font = .systemFont(ofSize: 22, weight: .semibold)
+        let subtitle = detail("Customize your ocean and see the result in real time.")
+        let headings = vertical([title, subtitle], spacing: 4)
 
-        let headings = NSStackView(views: [title, subtitle])
-        headings.orientation = .vertical
-        headings.alignment = .leading
-        headings.spacing = 5
+        let previewHeading = NSTextField(labelWithString: "Live Preview")
+        previewHeading.font = .systemFont(ofSize: 15, weight: .semibold)
+        let headerSpacer = NSView()
+        headerSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        pauseButton.target = self
+        pauseButton.action = #selector(togglePreview)
+        pauseButton.bezelStyle = .rounded
+        pauseButton.setAccessibilityLabel("Pause or resume live preview")
+        let previewHeader = NSStackView(views: [previewHeading, headerSpacer, pauseButton])
+        previewHeader.alignment = .centerY
+        preview.heightAnchor.constraint(equalToConstant: 290).isActive = true
+        previewStatus.font = .systemFont(ofSize: 12, weight: .medium)
+        previewStatus.textColor = .secondaryLabelColor
+        previewStatus.lineBreakMode = .byTruncatingTail
+        preview.statusChanged = { [weak self] in self?.previewStatus.stringValue = $0 }
+        let previewColumn = vertical([
+            previewHeader, preview, previewStatus,
+            detail("Changes are previewed immediately. Select Done to save them.")
+        ], spacing: 11)
+        previewColumn.widthAnchor.constraint(equalToConstant: 425).isActive = true
 
-        func row(_ title: String, _ slider: NSSlider, _ value: NSTextField) -> NSStackView {
-            let label = NSTextField(labelWithString: title)
-            label.font = .systemFont(ofSize: 13, weight: .medium)
-            label.widthAnchor.constraint(equalToConstant: 115).isActive = true
-            slider.target = self
-            slider.action = #selector(sliderChanged)
-            slider.isContinuous = true
-            slider.setContentHuggingPriority(.defaultLow, for: .horizontal)
-            slider.setAccessibilityLabel(title)
-            value.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
-            value.textColor = .secondaryLabelColor
-            value.alignment = .right
-            value.widthAnchor.constraint(equalToConstant: 50).isActive = true
-            let row = NSStackView(views: [label, slider, value])
-            row.alignment = .centerY
-            row.spacing = 10
-            return row
+        presetPopup.addItems(withTitles: ["Custom"] + OceanPreset.allCases.map(\.title))
+        presetPopup.setAccessibilityLabel("Preset")
+        presetPopup.target = self
+        presetPopup.action = #selector(presetChanged)
+        themePopup.addItems(withTitles: OceanTheme.allCases.map(\.title))
+        for (index, theme) in OceanTheme.allCases.enumerated() {
+            themePopup.item(at: index)?.image = themeSwatch(theme)
         }
-
+        themePopup.setAccessibilityLabel("Color theme")
+        atmospherePopup.addItems(withTitles: OceanAtmosphere.allCases.map(\.title))
+        atmospherePopup.setAccessibilityLabel("Atmosphere")
         clockFormat.addItems(withTitles: ["24-hour (HH:mm:ss)", "12-hour (AM/PM)"])
         clockFormat.setAccessibilityLabel("Clock format")
-        clockSwitch.target = self
-        clockSwitch.action = #selector(clockChanged)
+
+        for control in [themePopup, atmospherePopup, clockFormat, clockSwitch,
+                        batterySwitch, syncSwitch, energySwitch, weatherSwitch] as [NSControl] {
+            control.target = self
+            control.action = #selector(controlChanged)
+        }
+
         let clockRow = NSStackView(views: [clockSwitch, clockFormat])
         clockRow.alignment = .centerY
         clockRow.spacing = 10
-        clockSwitch.widthAnchor.constraint(equalToConstant: 115).isActive = true
+        clockSwitch.widthAnchor.constraint(equalToConstant: 108).isActive = true
+        clockFormat.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
-        let controls = NSStackView(views: [
-            row("Wave speed", speedSlider, speedValue),
-            row("Character size", sizeSlider, sizeValue),
-            row("Brightness", brightnessSlider, brightnessValue),
-            clockRow,
-            batterySwitch,
-            syncSwitch,
-            energySwitch
-        ])
-        controls.orientation = .vertical
-        controls.alignment = .leading
-        for item in controls.arrangedSubviews {
-            item.widthAnchor.constraint(equalTo: controls.widthAnchor).isActive = true
-        }
-        controls.spacing = 13
+        let appearance = vertical([
+            labeledRow("Preset", presetPopup),
+            labeledRow("Color theme", themePopup),
+            detail("Presets set a theme, motion, and offline atmosphere. Your city and clock preferences are preserved."),
+            separator(),
+            sliderRow("Wave speed", speedSlider, speedValue),
+            sliderRow("Character size", sizeSlider, sizeValue),
+            sliderRow("Brightness", brightnessSlider, brightnessValue),
+            separator(), clockRow, batterySwitch
+        ], spacing: 11)
 
-        weatherSwitch.target = self
-        weatherSwitch.action = #selector(weatherChanged)
         cityField.placeholderString = "Search for a city"
         cityField.setAccessibilityLabel("Weather city")
         cityField.target = self
@@ -233,8 +427,7 @@ final class OceanOptionsController: NSObject, NSWindowDelegate {
         locationPopup.action = #selector(locationChanged)
         let cityRow = NSStackView(views: [cityField, searchButton])
         cityField.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        cityRow.spacing = 10
-
+        cityRow.spacing = 8
         weatherStatus.font = .systemFont(ofSize: 11)
         weatherStatus.textColor = .secondaryLabelColor
         weatherStatus.lineBreakMode = .byTruncatingTail
@@ -242,15 +435,48 @@ final class OceanOptionsController: NSObject, NSWindowDelegate {
         attribution.bezelStyle = .inline
         attribution.font = .systemFont(ofSize: 11)
         attribution.setAccessibilityLabel("Open-Meteo weather data")
-        let weatherControls = NSStackView(views: [
-            weatherSwitch, cityRow, locationPopup, weatherStatus, attribution
-        ])
-        weatherControls.orientation = .vertical
-        weatherControls.alignment = .leading
-        weatherControls.spacing = 8
-        for item in [cityRow, locationPopup, weatherStatus] as [NSView] {
-            item.widthAnchor.constraint(equalTo: weatherControls.widthAnchor).isActive = true
+        attribution.setContentHuggingPriority(.defaultHigh, for: .horizontal)
+        let weather = vertical([
+            labeledRow("Atmosphere", atmospherePopup),
+            detail("Choose an offline scene, or let live weather determine the atmosphere."),
+            separator(), weatherSwitch, cityRow, locationPopup, weatherStatus, attribution
+        ], spacing: 11)
+
+        let displays = vertical([
+            syncSwitch,
+            detail("Use a shared animation phase so waves move together on connected displays, while each display keeps its own size.")
+        ], spacing: 10)
+
+        let performance = vertical([
+            energySwitch,
+            detail("Run at 20 FPS on battery or in Low Power Mode, and 30 FPS otherwise. Live Preview runs at 15 FPS.")
+        ], spacing: 10)
+        sections = [appearance, weather, displays, performance]
+
+        sectionSelector.target = self
+        sectionSelector.action = #selector(sectionChanged)
+        sectionSelector.segmentStyle = .rounded
+        sectionSelector.segmentDistribution = .fillEqually
+        sectionSelector.setAccessibilityLabel("Settings section")
+        sectionSelector.selectedSegment = 0
+        let sectionHost = NSView()
+        sectionHost.heightAnchor.constraint(equalToConstant: 365).isActive = true
+        for section in sections {
+            section.translatesAutoresizingMaskIntoConstraints = false
+            sectionHost.addSubview(section)
+            NSLayoutConstraint.activate([
+                section.leadingAnchor.constraint(equalTo: sectionHost.leadingAnchor),
+                section.trailingAnchor.constraint(equalTo: sectionHost.trailingAnchor),
+                section.topAnchor.constraint(equalTo: sectionHost.topAnchor),
+                section.bottomAnchor.constraint(lessThanOrEqualTo: sectionHost.bottomAnchor)
+            ])
         }
+        let controls = vertical([sectionSelector, sectionHost], spacing: 14)
+
+        let body = NSStackView(views: [previewColumn, controls])
+        body.alignment = .top
+        body.distribution = .fill
+        body.spacing = 24
 
         let reset = NSButton(title: "Restore Defaults", target: self, action: #selector(resetDefaults))
         let cancel = NSButton(title: "Cancel", target: self, action: #selector(cancel))
@@ -262,30 +488,47 @@ final class OceanOptionsController: NSObject, NSWindowDelegate {
         let buttons = NSStackView(views: [reset, spacer, cancel, done])
         buttons.spacing = 10
 
-        let separator = NSBox()
-        separator.boxType = .separator
-        let stack = NSStackView(views: [headings, controls, separator, weatherControls, buttons])
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        for item in stack.arrangedSubviews {
-            item.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
-        }
-        stack.spacing = 15
+        let stack = vertical([headings, body, separator(), buttons], spacing: 16)
         stack.translatesAutoresizingMaskIntoConstraints = false
         container.addSubview(stack)
         NSLayoutConstraint.activate([
             stack.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 24),
             stack.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -24),
-            stack.topAnchor.constraint(equalTo: container.topAnchor, constant: 22),
-            stack.bottomAnchor.constraint(lessThanOrEqualTo: container.bottomAnchor, constant: -20)
+            stack.topAnchor.constraint(equalTo: container.topAnchor, constant: 20),
+            stack.bottomAnchor.constraint(lessThanOrEqualTo: container.bottomAnchor, constant: -18)
         ])
         window.defaultButtonCell = done.cell as? NSButtonCell
+        sectionChanged()
+    }
+
+    private var selectedLocation: WeatherLocation? {
+        let index = locationPopup.indexOfSelectedItem
+        return locations.indices.contains(index) ? locations[index] : nil
+    }
+
+    private func readControls() -> OceanSettings {
+        OceanSettings(
+            speed: speedSlider.doubleValue,
+            glyphSize: sizeSlider.doubleValue,
+            brightness: brightnessSlider.doubleValue,
+            showClock: clockSwitch.state == .on,
+            useTwelveHourClock: clockFormat.indexOfSelectedItem == 1,
+            showBattery: batterySwitch.state == .on,
+            dynamicWeather: weatherSwitch.state == .on,
+            weatherLocation: selectedLocation,
+            syncMonitors: syncSwitch.state == .on,
+            energySaver: energySwitch.state == .on,
+            theme: OceanTheme.allCases[themePopup.indexOfSelectedItem],
+            atmosphere: OceanAtmosphere.allCases[atmospherePopup.indexOfSelectedItem]
+        )
     }
 
     private func setControls(_ settings: OceanSettings) {
         speedSlider.doubleValue = settings.speed
         sizeSlider.doubleValue = settings.glyphSize
         brightnessSlider.doubleValue = settings.brightness
+        themePopup.selectItem(at: OceanTheme.allCases.firstIndex(of: settings.theme)!)
+        atmospherePopup.selectItem(at: OceanAtmosphere.allCases.firstIndex(of: settings.atmosphere)!)
         clockSwitch.state = settings.showClock ? .on : .off
         clockFormat.selectItem(at: settings.useTwelveHourClock ? 1 : 0)
         batterySwitch.state = settings.showBattery ? .on : .off
@@ -293,23 +536,46 @@ final class OceanOptionsController: NSObject, NSWindowDelegate {
         energySwitch.state = settings.energySaver ? .on : .off
         weatherSwitch.state = settings.dynamicWeather ? .on : .off
         locationTask?.cancel()
+        locationTask = nil
         searchGeneration += 1
         cityField.stringValue = ""
         setLocations(settings.weatherLocation.map { [$0] } ?? [])
         weatherStatus.stringValue = "Weather updates when the screen saver is active."
-        weatherChanged()
-        clockChanged()
-        sliderChanged()
+        controlChanged()
     }
 
-    @objc private func sliderChanged() {
+    @objc private func sectionChanged() {
+        for (index, section) in sections.enumerated() {
+            section.isHidden = index != sectionSelector.selectedSegment
+        }
+    }
+
+    @objc private func controlChanged() {
         speedValue.stringValue = String(format: "%.2f×", speedSlider.doubleValue)
         sizeValue.stringValue = String(format: "%.0f%%", sizeSlider.doubleValue * 100)
         brightnessValue.stringValue = String(format: "%.0f%%", brightnessSlider.doubleValue * 100)
+        clockFormat.isEnabled = clockSwitch.state == .on
+        let enabled = weatherSwitch.state == .on
+        cityField.isEnabled = enabled
+        searchButton.isEnabled = enabled && locationTask == nil
+        locationPopup.isEnabled = enabled && !locations.isEmpty
+        atmospherePopup.isEnabled = !enabled
+        let settings = readControls()
+        let match = OceanPreset.matching(settings)
+        presetPopup.selectItem(at: match.flatMap { OceanPreset.allCases.firstIndex(of: $0) }.map { $0 + 1 } ?? 0)
+        preview.update(settings)
     }
 
-    @objc private func clockChanged() {
-        clockFormat.isEnabled = clockSwitch.state == .on
+    @objc private func presetChanged() {
+        let index = presetPopup.indexOfSelectedItem - 1
+        guard OceanPreset.allCases.indices.contains(index) else { return }
+        let settings = OceanPreset.allCases[index].applying(to: readControls())
+        setControls(settings)
+    }
+
+    @objc private func togglePreview() {
+        preview.togglePause()
+        pauseButton.title = preview.paused ? "Resume" : "Pause"
     }
 
     private func setLocations(_ results: [WeatherLocation]) {
@@ -321,13 +587,6 @@ final class OceanOptionsController: NSObject, NSWindowDelegate {
             locationPopup.addItems(withTitles: results.map(\.name))
             locationPopup.selectItem(at: 0)
         }
-    }
-
-    @objc private func weatherChanged() {
-        let enabled = weatherSwitch.state == .on
-        cityField.isEnabled = enabled
-        searchButton.isEnabled = enabled
-        locationPopup.isEnabled = enabled && !locations.isEmpty
     }
 
     @objc private func searchCities() {
@@ -345,25 +604,24 @@ final class OceanOptionsController: NSObject, NSWindowDelegate {
         locationTask = WeatherAPI.search(query) { [weak self] result in
             guard let self, self.searchGeneration == generation else { return }
             self.locationTask = nil
-            self.weatherChanged()
             switch result {
             case .success(let results) where !results.isEmpty:
                 self.setLocations(results)
                 self.weatherStatus.stringValue = "Choose the matching city."
-                self.weatherChanged()
             case .success:
                 self.weatherStatus.stringValue = "No matching cities. Try another name."
             case .failure:
                 self.weatherStatus.stringValue = "Could not reach the weather service. Try again."
             }
+            self.controlChanged()
         }
     }
 
     @objc private func locationChanged() {
-        let index = locationPopup.indexOfSelectedItem
-        if locations.indices.contains(index) {
-            weatherStatus.stringValue = "Selected: \(locations[index].name)"
+        if let selectedLocation {
+            weatherStatus.stringValue = "Selected: \(selectedLocation.name)"
         }
+        controlChanged()
     }
 
     @objc private func openWeatherSource() {
@@ -379,26 +637,16 @@ final class OceanOptionsController: NSObject, NSWindowDelegate {
     }
 
     @objc private func save() {
-        let index = locationPopup.indexOfSelectedItem
-        let location = locations.indices.contains(index) ? locations[index] : nil
-        if weatherSwitch.state == .on && location == nil {
+        let draft = readControls()
+        if draft.dynamicWeather && draft.weatherLocation == nil {
+            sectionSelector.selectedSegment = 1
+            sectionChanged()
             weatherStatus.stringValue = "Search for a city and choose it before saving."
-            cityField.becomeFirstResponder()
+            window.makeFirstResponder(cityField)
             return
         }
 
-        let settings = OceanSettings(
-            speed: speedSlider.doubleValue,
-            glyphSize: sizeSlider.doubleValue,
-            brightness: brightnessSlider.doubleValue,
-            showClock: clockSwitch.state == .on,
-            useTwelveHourClock: clockFormat.indexOfSelectedItem == 1,
-            showBattery: batterySwitch.state == .on,
-            dynamicWeather: weatherSwitch.state == .on,
-            weatherLocation: location,
-            syncMonitors: syncSwitch.state == .on,
-            energySaver: energySwitch.state == .on
-        ).validated()
+        let settings = draft.validated()
         guard OceanPreferences.save(settings) else {
             let alert = NSAlert()
             alert.messageText = "Could not save Screen Saver settings."
@@ -411,10 +659,14 @@ final class OceanOptionsController: NSObject, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
+        preview.stop()
+        locationTask?.cancel()
+        searchGeneration += 1
         if standalone { NSApp.terminate(nil) }
     }
 
     private func dismiss() {
+        preview.stop()
         locationTask?.cancel()
         searchGeneration += 1
         if standalone {

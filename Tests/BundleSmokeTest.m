@@ -36,10 +36,20 @@ static void CollectControls(NSView *view, NSMutableArray<NSSlider *> *sliders,
     for (NSView *child in view.subviews) CollectControls(child, sliders, buttons);
 }
 
-static NSPopUpButton *FindFormat(NSView *view) {
-    if ([view isKindOfClass:NSPopUpButton.class]) return (NSPopUpButton *)view;
+static NSPopUpButton *FindPopUp(NSView *view, NSString *label) {
+    if ([view isKindOfClass:NSPopUpButton.class] &&
+        [[(NSPopUpButton *)view accessibilityLabel] isEqualToString:label]) return (NSPopUpButton *)view;
     for (NSView *child in view.subviews) {
-        NSPopUpButton *match = FindFormat(child);
+        NSPopUpButton *match = FindPopUp(child, label);
+        if (match) return match;
+    }
+    return nil;
+}
+
+static NSView *FindView(NSView *view, NSString *identifier) {
+    if ([view.identifier isEqualToString:identifier]) return view;
+    for (NSView *child in view.subviews) {
+        NSView *match = FindView(child, identifier);
         if (match) return match;
     }
     return nil;
@@ -96,7 +106,33 @@ int main(int argc, const char *argv[]) {
         NSMutableArray *sliders = [NSMutableArray array];
         NSMutableDictionary *buttons = [NSMutableDictionary dictionary];
         CollectControls(sheet.contentView, sliders, buttons);
-        NSPopUpButton *format = FindFormat(sheet.contentView);
+        NSPopUpButton *format = FindPopUp(sheet.contentView, @"Clock format");
+        NSPopUpButton *preset = FindPopUp(sheet.contentView, @"Preset");
+        NSPopUpButton *theme = FindPopUp(sheet.contentView, @"Color theme");
+        NSView *livePreview = FindView(sheet.contentView, @"ocean-live-preview");
+        if (!preset || !theme || !livePreview) return 18;
+        NSData *previewFirst = Snapshot(livePreview);
+        Pump(0.3);
+        if (!previewFirst || [previewFirst isEqualToData:Snapshot(livePreview)]) return 19;
+        // Change a preset and inspect the draft before cancellation. No preferences are saved.
+        NSInteger rainIndex = [preset indexOfItemWithTitle:@"Rainy Ocean"];
+        if (rainIndex < 0) return 20;
+        [preset selectItemAtIndex:rainIndex];
+        [NSApp sendAction:preset.action to:preset.target from:preset];
+        Pump(0.12);
+        if (![[theme titleOfSelectedItem] isEqualToString:@"Deep Ocean"] ||
+            ![[FindPopUp(sheet.contentView, @"Atmosphere") titleOfSelectedItem] isEqualToString:@"Rain"]) return 21;
+        [Snapshot(sheet.contentView) writeToFile:[output stringByAppendingPathComponent:@"settings-preview-rain.png"] atomically:YES];
+        [(NSButton *)buttons[@"Cancel"] performClick:nil];
+        Pump(0.15);
+        sheet = saver.configureSheet;
+        [host beginSheet:sheet completionHandler:nil];
+        Pump(0.15);
+        [sliders removeAllObjects];
+        [buttons removeAllObjects];
+        CollectControls(sheet.contentView, sliders, buttons);
+        format = FindPopUp(sheet.contentView, @"Clock format");
+        theme = FindPopUp(sheet.contentView, @"Color theme");
         if (!buttons[@"Show clock"] || !buttons[@"Show battery status"] || !format ||
             !buttons[@"Dynamic Weather"] || !buttons[@"Synchronize wave motion across displays"] ||
             !buttons[@"Reduce frame rate on battery or in Low Power Mode"]) return 16;
@@ -105,6 +141,9 @@ int main(int argc, const char *argv[]) {
         NSInteger originalClock = [buttons[@"Show clock"] state];
         NSInteger originalBattery = [buttons[@"Show battery status"] state];
         NSInteger originalFormat = format.indexOfSelectedItem;
+        NSInteger originalTheme = theme.indexOfSelectedItem;
+        [theme selectItemAtIndex:2];
+        [NSApp sendAction:theme.action to:theme.target from:theme];
         [(NSButton *)buttons[@"Show clock"] setState:NSControlStateValueOn];
         [(NSButton *)buttons[@"Show battery status"] setState:NSControlStateValueOn];
         [format selectItemAtIndex:1];
@@ -121,14 +160,16 @@ int main(int argc, const char *argv[]) {
         CollectControls(reopened.contentView, sliders, buttons);
         if ([(NSButton *)buttons[@"Show clock"] state] != NSControlStateValueOn ||
             [(NSButton *)buttons[@"Show battery status"] state] != NSControlStateValueOn ||
-            FindFormat(reopened.contentView).indexOfSelectedItem != 1) return 17;
+            FindPopUp(reopened.contentView, @"Clock format").indexOfSelectedItem != 1 ||
+            FindPopUp(reopened.contentView, @"Color theme").indexOfSelectedItem != 2) return 17;
         for (NSSlider *slider in sliders) if (fabs(slider.doubleValue - slider.maxValue) > 0.001) return 9;
         for (NSUInteger i = 0; i < sliders.count; i++) {
             [(NSSlider *)sliders[i] setDoubleValue:[originalValues[i] doubleValue]];
         }
         [(NSButton *)buttons[@"Show clock"] setState:originalClock];
         [(NSButton *)buttons[@"Show battery status"] setState:originalBattery];
-        [FindFormat(reopened.contentView) selectItemAtIndex:originalFormat];
+        [FindPopUp(reopened.contentView, @"Clock format") selectItemAtIndex:originalFormat];
+        [FindPopUp(reopened.contentView, @"Color theme") selectItemAtIndex:originalTheme];
         [(NSButton *)buttons[@"Done"] performClick:nil];
         Pump(0.15);
 
