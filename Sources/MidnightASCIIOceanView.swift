@@ -7,6 +7,9 @@ import os
 final class MidnightASCIIOceanView: ScreenSaverView {
     private let renderer = OceanRenderer()
     private var settings = OceanPreferences.load()
+    private var weather: WeatherSnapshot?
+    private var frameInterval: CFTimeInterval = 1.0 / 30.0
+    private var lastDrawTime: CFTimeInterval = 0
     private var phase = 7.2
     private var previousTick: CFTimeInterval = 0
     private var lastSettingsCheck: CFTimeInterval = 0
@@ -31,8 +34,10 @@ final class MidnightASCIIOceanView: ScreenSaverView {
 
     override func startAnimation() {
         guard !isAnimating else { return }
-        refreshSettings()
+        refreshSettings(force: true)
         previousTick = CACurrentMediaTime()
+        if settings.syncMonitors { phase = previousTick * settings.speed + 7.2 }
+        lastDrawTime = 0
         lastSettingsCheck = previousTick
         super.startAnimation()
         needsDisplay = true
@@ -41,6 +46,7 @@ final class MidnightASCIIOceanView: ScreenSaverView {
     override func stopAnimation() {
         super.stopAnimation()
         previousTick = 0
+        lastDrawTime = 0
     }
 
     override func viewDidMoveToSuperview() {
@@ -83,21 +89,37 @@ final class MidnightASCIIOceanView: ScreenSaverView {
         }
         fitToHost()
         let now = CACurrentMediaTime()
-        if previousTick > 0 {
+        if now - lastSettingsCheck >= 2 {
+            refreshSettings()
+            lastSettingsCheck = now
+        }
+        // A shared monotonic clock keeps independently created view instances on the
+        // same wave phase, including when a second display is connected later.
+        if settings.syncMonitors {
+            phase = now * settings.speed + 7.2
+        } else if previousTick > 0 {
             phase += min(0.10, max(0, now - previousTick)) * settings.speed
         }
         previousTick = now
 
-        if now - lastSettingsCheck >= 1 {
-            refreshSettings()
-            lastSettingsCheck = now
+        if now - lastDrawTime >= frameInterval * 0.9 {
+            lastDrawTime = now
+            needsDisplay = true
         }
-        needsDisplay = true
     }
 
-    private func refreshSettings() {
-        settings = OceanPreferences.load()
-        let description = "speed=\(settings.speed) size=\(settings.glyphSize) brightness=\(settings.brightness) clock=\(settings.showClock)"
+    private func refreshSettings(force: Bool = false) {
+        settings = OceanPreferences.load(force: force)
+        weather = WeatherService.shared.snapshot(enabled: settings.dynamicWeather, location: settings.weatherLocation)
+        let batteryPower = BatteryStatus.current()?.state == .onBattery
+        let reduce = settings.energySaver && (batteryPower || ProcessInfo.processInfo.isLowPowerModeEnabled)
+        let rate = isPreview ? 15.0 : (reduce ? 20.0 : 30.0)
+        let interval = 1.0 / rate
+        if interval != frameInterval {
+            frameInterval = interval
+            animationTimeInterval = interval
+        }
+        let description = "speed=\(settings.speed) size=\(settings.glyphSize) brightness=\(settings.brightness) clock=\(settings.showClock) sync=\(settings.syncMonitors) fps=\(Int(rate)) weather=\(weather?.kind.rawValue ?? (settings.dynamicWeather ? "waiting" : "off"))"
         if description != lastSettingsDescription {
             lastSettingsDescription = description
             logger.info("Settings applied: \(description, privacy: .public)")
@@ -106,7 +128,7 @@ final class MidnightASCIIOceanView: ScreenSaverView {
 
     override func draw(_ dirtyRect: NSRect) {
         guard let context = NSGraphicsContext.current?.cgContext else { return }
-        renderer.draw(in: context, bounds: bounds, time: phase, settings: settings)
+        renderer.draw(in: context, bounds: bounds, time: phase, settings: settings, weather: weather)
     }
 
     override var hasConfigureSheet: Bool { true }
@@ -115,7 +137,7 @@ final class MidnightASCIIOceanView: ScreenSaverView {
         if optionsController == nil {
             let controller = OceanOptionsController()
             controller.didSave = { [weak self] settings in
-                self?.settings = settings
+                self?.refreshSettings(force: true)
                 self?.needsDisplay = true
             }
             optionsController = controller

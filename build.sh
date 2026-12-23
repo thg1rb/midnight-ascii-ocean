@@ -9,7 +9,7 @@ cp Resources/thumbnail.png "$destination/Contents/Resources/thumbnail.png"
 
 xcrun swiftc -O -swift-version 5 -target arm64-apple-macosx14.0 \
     -emit-library -module-name MidnightASCIIOcean \
-    Sources/OceanRenderer.swift Sources/OceanPreferences.swift Sources/MidnightASCIIOceanView.swift \
+    Sources/Weather.swift Sources/WeatherArtwork.swift Sources/OceanRenderer.swift Sources/OceanPreferences.swift Sources/MidnightASCIIOceanView.swift \
     -framework AppKit -framework ScreenSaver -framework CoreText -framework IOKit -framework QuartzCore \
     -o "$destination/Contents/MacOS/MidnightASCIIOcean"
 

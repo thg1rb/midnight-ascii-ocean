@@ -40,11 +40,15 @@ jobs:
       - name: Verify renderer
         run: |
           mkdir -p build
-          xcrun swiftc -O Sources/OceanRenderer.swift Tests/RenderPreview.swift \
+          xcrun swiftc -O Sources/Weather.swift Sources/WeatherArtwork.swift Sources/OceanRenderer.swift Tests/RenderPreview.swift \
             -framework AppKit -framework CoreText -framework IOKit \
             -o build/render-preview
-          build/render-preview build/preview.png 640 400 1 1 clock 12h charging
+          build/render-preview build/preview.png 640 400 1 1 clock 12h charging rain
           test -s build/preview.png
+          xcrun swiftc -O Sources/Weather.swift Sources/WeatherArtwork.swift Sources/OceanRenderer.swift Tests/WeatherAndSyncTest.swift \
+            -framework AppKit -framework CoreText -framework IOKit \
+            -o build/weather-sync-test
+          build/weather-sync-test
 
       - name: Upload verified release files
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

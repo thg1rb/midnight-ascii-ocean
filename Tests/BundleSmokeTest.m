@@ -15,6 +15,20 @@ static NSData *Snapshot(NSView *view) {
     return [bitmap representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
 }
 
+// Wall-clock seconds and battery readings may change even when the wave
+// animator is stopped. Compare only the rendered water when testing stop.
+static NSData *SnapshotOcean(NSView *view) {
+    NSBitmapImageRep *bitmap = [view bitmapImageRepForCachingDisplayInRect:view.bounds];
+    [view cacheDisplayInRect:view.bounds toBitmapImageRep:bitmap];
+    CGImageRef image = bitmap.CGImage;
+    size_t width = CGImageGetWidth(image);
+    size_t height = CGImageGetHeight(image);
+    CGImageRef water = CGImageCreateWithImageInRect(image, CGRectMake(0, height / 2, width, height - height / 2));
+    NSBitmapImageRep *crop = [[NSBitmapImageRep alloc] initWithCGImage:water];
+    CGImageRelease(water);
+    return [crop representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+}
+
 static void CollectControls(NSView *view, NSMutableArray<NSSlider *> *sliders,
                             NSMutableDictionary<NSString *, NSButton *> *buttons) {
     if ([view isKindOfClass:NSSlider.class]) [sliders addObject:(NSSlider *)view];
@@ -71,9 +85,9 @@ int main(int argc, const char *argv[]) {
 
         [saver stopAnimation];
         if (saver.isAnimating) return 5;
-        NSData *stopped = Snapshot(saver);
+        NSData *stopped = SnapshotOcean(saver);
         Pump(0.2);
-        if (![stopped isEqualToData:Snapshot(saver)]) return 6;
+        if (![stopped isEqualToData:SnapshotOcean(saver)]) return 6;
 
         if (!saver.hasConfigureSheet || !saver.configureSheet) return 7;
         NSWindow *sheet = saver.configureSheet;
@@ -83,7 +97,9 @@ int main(int argc, const char *argv[]) {
         NSMutableDictionary *buttons = [NSMutableDictionary dictionary];
         CollectControls(sheet.contentView, sliders, buttons);
         NSPopUpButton *format = FindFormat(sheet.contentView);
-        if (!buttons[@"Show clock"] || !buttons[@"Show battery status"] || !format) return 16;
+        if (!buttons[@"Show clock"] || !buttons[@"Show battery status"] || !format ||
+            !buttons[@"Dynamic Weather"] || !buttons[@"Synchronize wave motion across displays"] ||
+            !buttons[@"Reduce frame rate on battery or in Low Power Mode"]) return 16;
         if (sliders.count != 3 || !buttons[@"Done"] || !buttons[@"Restore Defaults"] || !buttons[@"Cancel"]) return 8;
         NSArray *originalValues = [sliders valueForKey:@"doubleValue"];
         NSInteger originalClock = [buttons[@"Show clock"] state];

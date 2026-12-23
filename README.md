@@ -11,7 +11,9 @@ A native macOS screen saver that turns a moving, three-dimensional ocean into AS
 - Adjustable wave speed, character size, and brightness.
 - Optional digital clock with seconds, in 24-hour or 12-hour (AM/PM) format.
 - Optional live battery indicator showing charge level and charging status. On Macs without a detectable internal battery, the indicator stays hidden.
-- Display-aware sizing for Retina and multiple connected monitors.
+- Display-aware sizing for Retina and multiple connected monitors, with synchronized wave motion.
+- Optional Dynamic Weather scenes based on a selected city, including clear skies, clouds, rain, fog, snow, and thunderstorms.
+- A battery-aware frame rate and cached wave geometry to reduce rendering overhead.
 - A native Options sheet plus a companion settings app for macOS versions where the legacy screen saver host has configuration issues.
 
 <details>
@@ -22,6 +24,37 @@ A native macOS screen saver that turns a moving, three-dimensional ocean into AS
 *Illustrative charging state.*
 
 </details>
+
+## Dynamic Weather
+
+The ocean responds to the current weather in a city you choose. Clear skies have a sparse star field and a crescent moon at night, clouds form layered ASCII bands, and rain and snow move through the scene. Fog drifts above the horizon and strong winds make the ocean more turbulent. The time, battery indicator, and weather information remain centered.
+
+| Clear night | Rain |
+| --- | --- |
+| ![Clear night with ASCII stars and a crescent moon](docs/images/weather-clear.png) | ![Rain with ASCII cloud banks and falling droplets](docs/images/weather-rain.png) |
+
+<details>
+<summary>More weather scenes</summary>
+
+| Cloudy | Fog |
+| --- | --- |
+| ![Cloudy sky](docs/images/weather-cloudy.png) | ![Fog over the waves](docs/images/weather-fog.png) |
+| **Snow** | **Thunderstorm** |
+| ![Snow falling over the ocean](docs/images/weather-snow.png) | ![Thunderstorm with larger waves](docs/images/weather-storm.png) |
+
+</details>
+
+*The screenshots illustrate sample weather conditions and battery states.*
+
+### Enable weather
+
+1. Open the companion **Midnight ASCII Ocean Settings** application (or the native Options sheet).
+2. Enable **Dynamic Weather**, search for your city, then choose the matching result.
+3. Select **Done**. The active screen saver refreshes its weather roughly every 15 minutes and adapts the scene.
+
+Weather is off by default. The saver uses only the city you explicitly select; it does not access Location Services. City searches and forecast coordinates are sent to [Open-Meteo](https://open-meteo.com/) when weather is enabled. A recent forecast is cached for up to two hours so transient connection failures do not interrupt the animation. If weather data become unavailable, the calm ocean continues without weather effects.
+
+Weather data are provided by [Open-Meteo](https://open-meteo.com/) under the [CC BY 4.0 data license](https://open-meteo.com/en/license). The hosted free API is for non-commercial use; commercial deployments must follow the provider's API terms.
 
 ## Requirements
 
@@ -55,13 +88,16 @@ Choose **Options** beside Midnight ASCII Ocean in System Settings, or launch **M
 | Brightness | Change the intensity of the wave and status colors. |
 | Show clock | Toggle the digital clock and choose 12- or 24-hour time. |
 | Show battery status | Toggle the battery gauge, percentage, and charging state. |
+| Synchronize wave motion across displays | Keep the ocean and weather animation on the same monotonic clock when displays have different sizes or start at different times. |
+| Reduce frame rate on battery or in Low Power Mode | Use 20 FPS on battery or in Low Power Mode, and 30 FPS on external power. |
+| Dynamic Weather | Choose a city and enable or disable weather-driven ASCII graphics. |
 | Restore Defaults | Reset the options to the original preset. |
 
 Select **Done** to save the settings. The companion app is especially helpful when macOS's built-in screen saver Options sheet fails to open or apply changes.
 
 ## Build from source
 
-The project uses Swift, AppKit, ScreenSaver, Core Text, Core Graphics, and IOKit. It has no third-party runtime dependencies and does not require a network connection while running.
+The project uses Swift, AppKit, ScreenSaver, Core Text, Core Graphics, and IOKit. It has no third-party runtime dependencies. The original ocean works offline. Dynamic Weather uses the network only when enabled.
 
 Install Xcode (or compatible Apple command-line developer tools), then run:
 
@@ -78,7 +114,9 @@ The scripts compile and ad-hoc sign the Apple Silicon bundles in `build/`. Insta
 
 ```
 Sources/
-  OceanRenderer.swift           # Perspective projection, ASCII rendering, clock, battery
+  OceanRenderer.swift           # Cached perspective geometry, ASCII rendering, clock, battery
+  Weather.swift                 # Weather API, location and forecast cache
+  WeatherArtwork.swift          # Deterministic ASCII weather effects
   MidnightASCIIOceanView.swift  # Native ScreenSaverView lifecycle and display sizing
   OceanPreferences.swift        # Settings persistence and native controls
   SettingsApp.swift             # Companion settings application
@@ -109,13 +147,24 @@ The renderer can be exercised without running a lock-screen session:
 
 ```sh
 mkdir -p build
-xcrun swiftc -O Sources/OceanRenderer.swift Tests/RenderPreview.swift \
+xcrun swiftc -O Sources/Weather.swift Sources/WeatherArtwork.swift Sources/OceanRenderer.swift Tests/RenderPreview.swift \
   -framework AppKit -framework CoreText -framework IOKit \
   -o build/render-preview
 build/render-preview build/preview.png 1512 982 1 1 clock 24h actual
 ```
 
-The last argument can also be `charging`, `connected`, or `none` to preview the corresponding battery state. Pass `12h` instead of `24h` for AM/PM.
+The battery argument can also be `charging`, `connected`, or `none`. Pass `12h` instead of `24h` for AM/PM. Add a final weather argument such as `clear`, `cloudy`, `fog`, `rain`, `snow`, or `storm` to render an illustrative weather scene.
+
+The deterministic weather and synchronization check also validates settings migration:
+
+```sh
+xcrun swiftc -O Sources/Weather.swift Sources/WeatherArtwork.swift Sources/OceanRenderer.swift Tests/WeatherAndSyncTest.swift \
+  -framework AppKit -framework CoreText -framework IOKit \
+  -o build/weather-sync-test
+build/weather-sync-test
+```
+
+Run `build/weather-sync-test --live` to additionally test city lookup and the live forecast API.
 
 `Tests/BundleSmokeTest.m` additionally checks the screen saver bundle, animation lifecycle, settings controls, resizing, and full-size views across connected displays. It temporarily changes screen saver options and restores the original values. To run it after building the bundle:
 

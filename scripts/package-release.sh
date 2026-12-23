@@ -38,8 +38,8 @@ for bundle in "$saver" "$settings"; do
     codesign --verify --strict "$bundle"
 done
 
-lipo -verify_arch arm64 "$saver/Contents/MacOS/MidnightASCIIOcean"
-lipo -verify_arch arm64 "$settings/Contents/MacOS/MidnightASCIIOceanSettings"
+test "$(lipo -archs "$saver/Contents/MacOS/MidnightASCIIOcean")" = arm64
+test "$(lipo -archs "$settings/Contents/MacOS/MidnightASCIIOceanSettings")" = arm64
 cp LICENSE "$package/"
 
 archive="midnight-ascii-ocean-$tag-macos-arm64.zip"

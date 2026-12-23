@@ -3,6 +3,26 @@ import CoreGraphics
 import ImageIO
 import UniformTypeIdentifiers
 
+private extension WeatherSnapshot {
+    static func example(_ kind: WeatherKind) -> WeatherSnapshot {
+        let code: Int
+        let cloud: Double
+        let wind: Double
+        let precipitation: Double
+        switch kind {
+        case .clear: (code, cloud, wind, precipitation) = (0, 8, 7, 0)
+        case .cloudy: (code, cloud, wind, precipitation) = (3, 82, 12, 0)
+        case .fog: (code, cloud, wind, precipitation) = (45, 55, 5, 0)
+        case .rain: (code, cloud, wind, precipitation) = (63, 90, 24, 1.8)
+        case .snow: (code, cloud, wind, precipitation) = (73, 70, 12, 0.7)
+        case .storm: (code, cloud, wind, precipitation) = (95, 100, 48, 4.7)
+        }
+        return WeatherSnapshot(temperature: kind == .snow ? -2 : 24, windSpeed: wind,
+                               cloudCover: cloud, precipitation: precipitation,
+                               code: code, isDay: false)
+    }
+}
+
 @main
 struct RenderPreview {
     static func main() {
@@ -31,9 +51,10 @@ struct RenderPreview {
         if arguments.count > 5 { settings.brightness = Double(arguments[5])! }
         if arguments.count > 6 { settings.showClock = arguments[6] == "clock" }
         if arguments.count > 7 { settings.useTwelveHourClock = arguments[7] == "12h" }
+        let weather = arguments.count > 9 ? WeatherKind(rawValue: arguments[9]).map(WeatherSnapshot.example) : nil
         let start = CFAbsoluteTimeGetCurrent()
         for frame in 0..<60 {
-            renderer.draw(in: context, bounds: bounds, time: 8 + Double(frame) / 30 * settings.speed, settings: settings)
+            renderer.draw(in: context, bounds: bounds, time: 8 + Double(frame) / 30 * settings.speed, settings: settings, weather: weather)
         }
         let elapsed = CFAbsoluteTimeGetCurrent() - start
         print("Rendered 60 frames at \(width)x\(height): \(String(format: "%.1f", 60 / elapsed)) FPS (offscreen)")
