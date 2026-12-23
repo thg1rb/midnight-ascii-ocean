@@ -7,37 +7,46 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Version to build and verify (no release is published)'
+        description: 'Version to build (an existing tag when publishing)'
         required: true
         type: string
         default: 'v1.4.0'
+      publish:
+        description: 'Publish or verify the release for the existing version tag'
+        required: true
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ github.event_name == 'workflow_dispatch' && inputs.publish && format('refs/tags/{0}', inputs.version) || github.ref }}
   cancel-in-progress: false
 
 jobs:
   build:
     name: Build macOS arm64
     runs-on: macos-26
-    timeout-minutes: 15
+    # macOS runner allocation can take longer than the build itself.
+    timeout-minutes: 60
     env:
       VERSION_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.publish && format('refs/tags/{0}', inputs.version) || github.ref }}
           persist-credentials: false
 
       - name: Build, sign, and package
+        timeout-minutes: 10
         run: |
           # Start after the three existing internal builds.
           scripts/package-release.sh "$VERSION_TAG" "$((GITHUB_RUN_NUMBER + 3))" dist
 
       - name: Verify renderer
+        timeout-minutes: 10
         run: |
           mkdir -p build
           xcrun swiftc -O Sources/Weather.swift Sources/WeatherArtwork.swift Sources/OceanRenderer.swift Tests/RenderPreview.swift \
@@ -62,10 +71,10 @@ jobs:
 
   publish:
     name: Publish GitHub release
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+    if: (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')) || (github.event_name == 'workflow_dispatch' && inputs.publish)
     needs: build
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 30
     permissions:
       contents: write
     steps:
@@ -83,7 +92,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          VERSION_TAG: ${{ github.ref_name }}
+          VERSION_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}
         run: |
           set -euo pipefail
           archive="dist/midnight-ascii-ocean-$VERSION_TAG-macos-arm64.zip"
@@ -94,7 +103,12 @@ jobs:
 
           if draft="$(gh release view "$VERSION_TAG" --json isDraft --jq '.isDraft' 2>/dev/null)"; then
             if [[ "$draft" == false ]]; then
-              echo "Release $VERSION_TAG is already published."
+              # Verify the existing public assets without replacing them.
+              existing="$(mktemp -d)"
+              gh release download "$VERSION_TAG" --dir "$existing" \
+                --pattern "$(basename "$archive")" --pattern SHA256SUMS.txt
+              (cd "$existing" && sha256sum --check SHA256SUMS.txt)
+              echo "Release $VERSION_TAG is already published and verified."
               exit 0
             fi
             # Resume an upload interrupted before a draft was published.

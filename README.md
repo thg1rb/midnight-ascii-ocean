@@ -159,7 +159,7 @@ git push origin v1.4.0
 
 The workflow uses the tag to set the version in both bundles, builds for Apple Silicon, verifies the code signatures, renders a preview, and publishes the ZIP and `SHA256SUMS.txt` with generated release notes. Tags such as `v1.4.0-rc.1` are published as prereleases.
 
-To test a build without publishing a release, open the **Build and release** workflow on the Actions tab and select **Run workflow**.
+To test a build without publishing a release, open the **Build and release** workflow on the Actions tab and select **Run workflow** with publishing disabled (the default). If a tagged release needs to be retried using the current workflow, enter the existing version tag and enable **Publish or verify the release**. It checks out that tag, runs the same build and verification, and publishes the release if it does not exist. If it is already published, its existing download and checksum are verified. The macOS job has a 60-minute timeout to accommodate runner allocation during periods of high demand.
 
 ## Verification
 
