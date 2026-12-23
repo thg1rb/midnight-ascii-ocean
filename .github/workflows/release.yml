@@ -16,6 +16,14 @@ on:
         required: true
         type: boolean
         default: false
+      runner:
+        description: 'macOS build host (both produce arm64 release binaries)'
+        required: true
+        type: choice
+        options:
+          - macos-26-intel
+          - macos-26
+        default: macos-26-intel
 
 permissions:
   contents: read
@@ -27,7 +35,8 @@ concurrency:
 jobs:
   build:
     name: Build macOS arm64
-    runs-on: macos-26
+    # Cross-compile arm64 on the standard Intel runner to avoid arm64 host capacity limits.
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.runner || 'macos-26-intel' }}
     # macOS runner allocation can take longer than the build itself.
     timeout-minutes: 60
     env:
@@ -42,10 +51,11 @@ jobs:
       - name: Build, sign, and package
         timeout-minutes: 10
         run: |
+          echo "Build host: $(uname -m)"
           # Start after the three existing internal builds.
           scripts/package-release.sh "$VERSION_TAG" "$((GITHUB_RUN_NUMBER + 3))" dist
 
-      - name: Verify renderer
+      - name: Verify renderer on build host
         timeout-minutes: 10
         run: |
           mkdir -p build
