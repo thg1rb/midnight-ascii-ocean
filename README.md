@@ -9,8 +9,9 @@ A native macOS screen saver that turns a moving, three-dimensional ocean into AS
 - A real-time procedural 3D ocean rendered with ASCII characters and a midnight-inspired color palette.
 - Calm, continuous motion at a target of 30 frames per second.
 - Six color themes, six curated presets, and adjustable wave speed, character size, and brightness.
-- A redesigned Settings interface with an animated live preview, palette swatches, and dedicated Appearance, Weather, Displays, and Performance sections.
-- Optional digital clock with seconds, in 24-hour or 12-hour (AM/PM) format.
+- A redesigned Settings interface with an animated live preview, palette swatches, and dedicated Appearance, Sky, Clock, Displays, and Power sections.
+- Customizable digital clock with optional seconds and date, 24-hour or 12-hour (AM/PM) format, three type styles, three alignments, three colors, and adjustable size.
+- Dynamic Sky follows the Mac’s local time or displays a fixed sunrise, daylight, sunset, or starry night, with ASCII celestial art and warm reflections on the waves.
 - Optional live battery indicator showing charge level and charging status. On Macs without a detectable internal battery, the indicator stays hidden.
 - Display-aware sizing for Retina and multiple connected monitors, with synchronized wave motion.
 - Optional Dynamic Weather scenes based on a selected city, including clear skies, clouds, rain, fog, snow, and thunderstorms.
@@ -50,7 +51,7 @@ The ocean responds to the current weather in a city you choose. Clear skies have
 ### Enable weather
 
 1. Open the companion **Midnight ASCII Ocean Settings** application (or the native Options sheet).
-2. Open **Weather**, enable **Dynamic Weather**, search for your city, then choose the matching result.
+2. Open **Sky**, enable **Dynamic Weather**, search for your city, then choose the matching result.
 3. Select **Done**. The active screen saver refreshes its weather roughly every 15 minutes and adapts the scene.
 
 Weather is off by default. You can also choose a fixed ASCII atmosphere (including rain or snow) that works offline. The saver uses only the city you explicitly select; it does not access Location Services. City searches and forecast coordinates are sent to [Open-Meteo](https://open-meteo.com/) when weather is enabled. A recent forecast is cached for up to two hours so transient connection failures do not interrupt the animation. If weather data become unavailable, the calm ocean continues without weather effects.
@@ -80,7 +81,7 @@ The release is signed ad hoc and is not notarized by Apple. The release includes
 
 ## Customize
 
-Choose **Options** beside Midnight ASCII Ocean in System Settings, or launch **Midnight ASCII Ocean Settings** from Applications. The four sections group appearance, weather, connected displays, and performance preferences. The live preview uses the same animated renderer as the screen saver at 15 FPS; any edits appear immediately. Use **Pause** to hold the wave motion while adjusting options, **Done** to save, or **Cancel** to discard your edits.
+Choose **Options** beside Midnight ASCII Ocean in System Settings, or launch **Midnight ASCII Ocean Settings** from Applications. The five sections group appearance, sky and weather, clock and battery, connected displays, and power preferences. The live preview uses the same animated renderer as the screen saver at 15 FPS; any edits appear immediately. Use **Pause** to hold the wave motion while adjusting options, **Done** to save, or **Cancel** to discard your edits.
 
 ### Color themes
 
@@ -94,7 +95,23 @@ Choose **Options** beside Midnight ASCII Ocean in System Settings, or launch **M
 
 ### Presets
 
-Choose Classic Midnight, Calm Night, Rainy Ocean, Aurora, Moonlight, or Deep Ocean to apply a coordinated palette, motion, character density, brightness, and fixed atmosphere. Presets switch to an offline scene while preserving your selected weather city and existing clock, battery, display, and energy settings. You can re-enable Dynamic Weather in the Weather section, or customize any individual option.
+Choose Classic Midnight, Calm Night, Rainy Ocean, Aurora, Moonlight, or Deep Ocean to apply a coordinated palette, motion, character density, brightness, and fixed atmosphere. Presets switch to an offline scene while preserving your selected weather city and existing clock, battery, display, and energy settings. You can re-enable Dynamic Weather in the Sky section, or customize any individual option.
+
+### Dynamic Sky
+
+Open the **Sky** section and choose **Automatic (local time)** to follow a stylized 24-hour cycle using the Mac’s local timezone. Sunrise and sunset introduce gold ASCII sunlight and reflections, daylight brightens the ocean, and night adds a crescent moon and twinkling stars. Clouds, fog, rain, and snow from the selected atmosphere or Dynamic Weather remain visible and reduce celestial brightness. Automatic sky works offline and does not require Location Services. Fixed sky modes let you preview or keep a favorite time of day. **Classic sky** preserves the original scene.
+
+| Sunrise | Daylight |
+| --- | --- |
+| ![ASCII sunrise and warm reflection](docs/images/sky-sunrise.png) | ![ASCII daylight scene](docs/images/sky-daylight.png) |
+| **Sunset** | **Starry night** |
+| ![ASCII sunset and warm reflection](docs/images/sky-sunset.png) | ![ASCII crescent moon and stars](docs/images/sky-night.png) |
+
+### Customizable Clock
+
+Open **Clock** to select Terminal (monospace), Minimal (light system type), or Classic (serif), align the clock to the left, center, or right, adjust the size from 65% to 145%, choose a theme-matched or neutral color, and show or hide seconds and the localized date. Battery and live weather details follow the selected alignment. All changes appear immediately in Live Preview.
+
+![Sunset with an Aurora palette, white Minimal clock, and localized date](docs/images/custom-clock.png)
 
 ### Settings reference
 
@@ -106,7 +123,8 @@ Choose Classic Midnight, Calm Night, Rainy Ocean, Aurora, Moonlight, or Deep Oce
 | Wave speed | Control the pace of the moving ocean. |
 | Character size | Adjust the scale and density of ASCII characters. |
 | Brightness | Change the intensity of the wave and status colors. |
-| Show clock | Toggle the digital clock and choose 12- or 24-hour time. |
+| Dynamic Sky | Follow local time, or choose a fixed sky scene. |
+| Show clock | Toggle the clock, time format, seconds, date, position, style, color, and size. |
 | Show battery status | Toggle the battery gauge, percentage, and charging state. |
 | Synchronize wave motion across displays | Keep the ocean and weather animation on the same monotonic clock when displays have different sizes or start at different times. |
 | Reduce frame rate on battery or in Low Power Mode | Use 20 FPS on battery or in Low Power Mode, and 30 FPS on external power. |
@@ -136,7 +154,7 @@ The scripts compile and ad-hoc sign the Apple Silicon bundles in `build/`. Insta
 Sources/
   OceanRenderer.swift           # Cached perspective geometry, ASCII rendering, clock, battery
   Weather.swift                 # Weather API, location and forecast cache
-  WeatherArtwork.swift          # Deterministic ASCII weather effects
+  WeatherArtwork.swift          # Deterministic ASCII sky and weather effects
   MidnightASCIIOceanView.swift  # Native ScreenSaverView lifecycle and display sizing
   OceanPreferences.swift        # Settings persistence and native controls
   SettingsApp.swift             # Companion settings application
@@ -153,11 +171,11 @@ build-settings.sh               # Build the companion application
 For example, after committing the changes for the next version:
 
 ```sh
-git tag -a v1.4.0 -m "Version 1.4.0"
-git push origin v1.4.0
+git tag -a v1.5.0 -m "Version 1.5.0"
+git push origin v1.5.0
 ```
 
-The workflow uses the tag to set the version in both bundles, builds for Apple Silicon, verifies the code signatures, renders a preview, and publishes the ZIP and `SHA256SUMS.txt` with generated release notes. Tags such as `v1.4.0-rc.1` are published as prereleases.
+The workflow uses the tag to set the version in both bundles, builds for Apple Silicon, verifies the code signatures, renders a preview, and publishes the ZIP and `SHA256SUMS.txt` with generated release notes. Tags such as `v1.5.0-rc.1` are published as prereleases.
 
 To test a build without publishing a release, open the **Build and release** workflow on the Actions tab and select **Run workflow** with publishing disabled (the default). If a tagged release needs to be retried using the current workflow, enter the existing version tag and enable **Publish or verify the release**. It checks out that tag, runs the same build and verification, and publishes the release if it does not exist. If it is already published, its existing download and checksum are verified. The default build uses the standard macOS Intel runner to cross-compile the Apple Silicon bundles, avoiding the constrained arm64 runner pool. Both release executables are checked for arm64 architecture and valid code signatures; renderer tests execute natively on the build host. For native Apple Silicon testing, select `macos-26` when dispatching the workflow manually. GitHub may still delay or cancel jobs when hosted runner capacity is exhausted.
 
@@ -175,9 +193,13 @@ build/render-preview build/preview.png 1512 982 1 1 clock 24h actual
 
 The battery argument can also be `charging`, `connected`, or `none`. Pass `12h` instead of `24h` for AM/PM. Add a final weather argument such as `clear`, `cloudy`, `fog`, `rain`, `snow`, or `storm` to render an illustrative weather scene.
 
-Optionally follow the weather argument with a theme (`midnight`, `moonlight`, `aurora`, `deepOcean`, `deepPurple`, or `monochrome`) and an offline atmosphere (`classic`, `clearNight`, `cloudy`, `fog`, `rain`, `snow`, or `storm`). Use `none` for the weather argument when rendering a fixed atmosphere.
+Optionally follow the weather argument with a theme (`midnight`, `moonlight`, `aurora`, `deepOcean`, `deepPurple`, or `monochrome`) and an offline atmosphere (`classic`, `clearNight`, `cloudy`, `fog`, `rain`, `snow`, or `storm`). Use `none` for the weather argument when rendering a fixed atmosphere. Follow the atmosphere argument with a sky mode (`classic`, `automatic`, `dawn`, `day`, `dusk`, or `night`), then optional clock position, style, date, seconds, size, and color. For example, the following renders a white minimal clock at sunset:
 
-The deterministic weather and synchronization check also validates settings migration, color themes, and presets:
+```sh
+build/render-preview build/sunset.png 1512 982 1 1 clock 24h charging none midnight classic dusk right minimal date minutes 1.25 white
+```
+
+The deterministic weather and synchronization check also validates settings migration, themes, presets, dynamic sky, and clock customization:
 
 ```sh
 xcrun swiftc -O Sources/Weather.swift Sources/WeatherArtwork.swift Sources/OceanRenderer.swift Tests/WeatherAndSyncTest.swift \

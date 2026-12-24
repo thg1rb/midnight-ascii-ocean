@@ -53,14 +53,15 @@ enum OceanTheme: String, Codable, CaseIterable {
         }
     }
 
-    func shade(_ value: Double, brightness: Double = 1) -> CGColor {
+    func shade(_ value: Double, brightness: Double = 1, lighting: SkyLighting? = nil) -> CGColor {
         let stops = [0.00, 0.18, 0.36, 0.58, 0.78, 0.92, 1.00]
         let palette = self.palette
         let t = min(1, max(0, value))
         let upper = stops.indices.dropFirst().first(where: { t <= stops[$0] }) ?? stops.count - 1
         let lower = upper - 1
         let mix = (t - stops[lower]) / (stops[upper] - stops[lower])
-        let rgb = (palette[lower] + (palette[upper] - palette[lower]) * mix) * brightness
+        let base = palette[lower] + (palette[upper] - palette[lower]) * mix
+        let rgb = (lighting?.waterTint(base, monochrome: self == .monochrome) ?? base) * brightness
         return CGColor(srgbRed: min(1, rgb.x), green: min(1, rgb.y), blue: min(1, rgb.z), alpha: 1)
     }
 }
@@ -107,6 +108,127 @@ enum OceanPreset: String, CaseIterable {
     }
 }
 
+enum SkyMode: String, Codable, CaseIterable {
+    case classic, automatic, dawn, day, dusk, night
+
+    var title: String {
+        switch self {
+        case .classic: return "Classic sky"
+        case .automatic: return "Automatic (local time)"
+        case .dawn: return "Sunrise"
+        case .day: return "Daylight"
+        case .dusk: return "Sunset"
+        case .night: return "Starry night"
+        }
+    }
+
+    func lighting(at date: Date, calendar: Calendar = .autoupdatingCurrent) -> SkyLighting? {
+        switch self {
+        case .classic: return nil
+        case .dawn: return .at(hour: 6)
+        case .day: return .at(hour: 12)
+        case .dusk: return .at(hour: 18)
+        case .night: return .at(hour: 0)
+        case .automatic:
+            let components = calendar.dateComponents([.hour, .minute], from: date)
+            return .at(hour: Double(components.hour ?? 0) + Double(components.minute ?? 0) / 60)
+        }
+    }
+}
+
+/// Time-based ambient lighting. This describes a stylized local day, not an astronomical forecast.
+struct SkyLighting: Equatable {
+    let daylight: Double
+    let twilight: Double
+    let sunX: Double
+    let sunY: Double
+    let title: String
+
+    static func at(hour: Double) -> SkyLighting {
+        let hour = (hour.truncatingRemainder(dividingBy: 24) + 24).truncatingRemainder(dividingBy: 24)
+        func smooth(_ value: Double) -> Double {
+            let t = min(1, max(0, value))
+            return t * t * (3 - 2 * t)
+        }
+        let daylight = smooth((hour - 5) / 3) * smooth((20 - hour) / 3)
+        let twilight = max(0, 1 - abs(hour - 6) / 2.1, 1 - abs(hour - 18) / 2.1)
+        let arc = min(1, max(0, (hour - 5) / 15))
+        let title = hour < 4.5 || hour >= 20 ? "Starry night" : hour < 8 ? "Sunrise" : hour < 17 ? "Daylight" : "Sunset"
+        return SkyLighting(daylight: daylight, twilight: twilight, sunX: 0.15 + 0.70 * arc,
+                           sunY: 0.80 + 0.12 * sin(.pi * arc), title: title)
+    }
+
+    var moonOpacity: Double { 1 - daylight }
+
+    func sunPosition(statusCenter: Double, hasStatus: Bool) -> Double {
+        if !hasStatus { return sunX }
+        if statusCenter > 0.65 { return 0.17 }
+        if statusCenter < 0.35 { return 0.83 }
+        return sunX < 0.5 ? 0.17 : 0.83
+    }
+
+    func waterTint(_ rgb: OceanRGB, monochrome: Bool) -> OceanRGB {
+        let daylightTint = monochrome ? OceanRGB(repeating: 1.15) : OceanRGB(0.86, 1.16, 1.28)
+        let twilightTint = monochrome ? OceanRGB(repeating: 1.10) : OceanRGB(1.65, 0.88, 0.68)
+        let base = rgb + (rgb * daylightTint - rgb) * daylight * 0.72
+        return base + (base * twilightTint - base) * twilight * 0.60
+    }
+}
+
+enum ClockPosition: String, Codable, CaseIterable {
+    case left, center, right
+    var title: String { rawValue.capitalized }
+    func anchor(width: Double, clockSize: Double) -> Double {
+        let edge = min(0.5, max(0.22, (clockSize * 3.9 + 10) / width))
+        switch self {
+        case .left: return edge
+        case .center: return 0.5
+        case .right: return 1 - edge
+        }
+    }
+}
+
+enum ClockStyle: String, Codable, CaseIterable {
+    case terminal, minimal, classic
+    var title: String { rawValue.capitalized }
+    func font(size: Double) -> CTFont {
+        switch self {
+        case .terminal: return CTFontCreateWithName("Menlo-Regular" as CFString, size, nil)
+        case .minimal:
+            let font = NSFont.monospacedDigitSystemFont(ofSize: size, weight: .light)
+            return font as CTFont
+        case .classic: return CTFontCreateWithName("Georgia" as CFString, size, nil)
+        }
+    }
+}
+
+enum ClockColor: String, Codable, CaseIterable {
+    case theme, white, soft
+    var title: String {
+        switch self {
+        case .theme: return "Match theme"
+        case .white: return "White"
+        case .soft: return "Soft gray"
+        }
+    }
+}
+
+struct ClockCustomization: Codable, Equatable {
+    var seconds = true
+    var date = false
+    var size = 1.0
+    var position: ClockPosition = .center
+    var style: ClockStyle = .terminal
+    var color: ClockColor = .theme
+    static let sizeRange = 0.65...1.45
+
+    var validated: ClockCustomization {
+        var value = self
+        value.size = size.isFinite ? min(Self.sizeRange.upperBound, max(Self.sizeRange.lowerBound, size)) : 1
+        return value
+    }
+}
+
 struct OceanSettings: Equatable, Codable {
     var speed: Double = 0.72
     var glyphSize: Double = 1.0
@@ -120,18 +242,21 @@ struct OceanSettings: Equatable, Codable {
     var energySaver: Bool = true
     var theme: OceanTheme = .midnight
     var atmosphere: OceanAtmosphere = .classic
+    var sky: SkyMode = .classic
+    var clock: ClockCustomization = ClockCustomization()
 
     // Older settings records do not have the clock format or battery fields.
     private enum CodingKeys: String, CodingKey {
         case speed, glyphSize, brightness, showClock, useTwelveHourClock, showBattery
-        case dynamicWeather, weatherLocation, syncMonitors, energySaver, theme, atmosphere
+        case dynamicWeather, weatherLocation, syncMonitors, energySaver, theme, atmosphere, sky, clock
     }
 
     init(speed: Double = 0.72, glyphSize: Double = 1.0, brightness: Double = 1.0,
          showClock: Bool = false, useTwelveHourClock: Bool = false, showBattery: Bool = true,
          dynamicWeather: Bool = false, weatherLocation: WeatherLocation? = nil,
          syncMonitors: Bool = true, energySaver: Bool = true,
-         theme: OceanTheme = .midnight, atmosphere: OceanAtmosphere = .classic) {
+         theme: OceanTheme = .midnight, atmosphere: OceanAtmosphere = .classic,
+         sky: SkyMode = .classic, clock: ClockCustomization = ClockCustomization()) {
         self.speed = speed
         self.glyphSize = glyphSize
         self.brightness = brightness
@@ -144,6 +269,8 @@ struct OceanSettings: Equatable, Codable {
         self.energySaver = energySaver
         self.theme = theme
         self.atmosphere = atmosphere
+        self.sky = sky
+        self.clock = clock
     }
 
     init(from decoder: Decoder) throws {
@@ -160,7 +287,9 @@ struct OceanSettings: Equatable, Codable {
             syncMonitors: try container.decodeIfPresent(Bool.self, forKey: .syncMonitors) ?? true,
             energySaver: try container.decodeIfPresent(Bool.self, forKey: .energySaver) ?? true,
             theme: (try? container.decode(OceanTheme.self, forKey: .theme)) ?? .midnight,
-            atmosphere: (try? container.decode(OceanAtmosphere.self, forKey: .atmosphere)) ?? .classic
+            atmosphere: (try? container.decode(OceanAtmosphere.self, forKey: .atmosphere)) ?? .classic,
+            sky: (try? container.decode(SkyMode.self, forKey: .sky)) ?? .classic,
+            clock: (try? container.decode(ClockCustomization.self, forKey: .clock)) ?? ClockCustomization()
         )
     }
 
@@ -187,7 +316,9 @@ struct OceanSettings: Equatable, Codable {
             syncMonitors: syncMonitors,
             energySaver: energySaver,
             theme: theme,
-            atmosphere: atmosphere
+            atmosphere: atmosphere,
+            sky: sky,
+            clock: clock.validated
         )
     }
 }
@@ -315,6 +446,12 @@ final class OceanRenderer {
     private var cachedClockLine: CTLine?
     private var cachedClockSize = 0.0
     private var cachedClockBrightness = -1.0
+    private var cachedClockStyle: ClockStyle?
+    private var cachedClockColor: ClockColor?
+    private var cachedDateLine: CTLine?
+    private var cachedDateText = ""
+    private var cachedDateSize = 0.0
+    private var cachedDateBrightness = -1.0
     private var cachedBatteryLine: CTLine?
     private var cachedBatteryStatus: BatteryStatus?
     private var cachedBatterySize = 0.0
@@ -322,6 +459,8 @@ final class OceanRenderer {
     private var colors: [CGColor] = []
     private var lastBrightness: Double = -1
     private var lastTheme: OceanTheme?
+    private var lastLighting: SkyLighting?
+    private var lastReflection = -1.0
     private var statusTheme: OceanTheme = .midnight
     private let clockFormatter: DateFormatter = {
         let formatter = DateFormatter()
@@ -334,12 +473,19 @@ final class OceanRenderer {
     private var battery: BatteryStatus?
     private var lastBatteryRead: CFTimeInterval = -.infinity
     private var clockSecond: TimeInterval = -.infinity
-    private var lastClockFormat = false
+    private var lastClockFormat = ""
+    private let dateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = .autoupdatingCurrent
+        formatter.timeZone = .autoupdatingCurrent
+        formatter.setLocalizedDateFormatFromTemplate("EEE MMM d yyyy")
+        return formatter
+    }()
     private var cachedClock = ""
 
     init(batteryReader: @escaping () -> BatteryStatus? = BatteryStatus.current) {
         self.batteryReader = batteryReader
-        batches = Array(repeating: GlyphBatch(), count: colorCount)
+        batches = Array(repeating: GlyphBatch(), count: colorCount * 2)
         for i in waves.indices {
             waveKX[i] = waves[i].kx
             waveKZ[i] = waves[i].kz
@@ -361,13 +507,24 @@ final class OceanRenderer {
         descent = CTFontGetDescent(mono)
     }
 
-    private func prepareColors(brightness: Double, theme: OceanTheme) {
-        guard colors.isEmpty || lastTheme != theme || abs(brightness - lastBrightness) > 0.001 else { return }
+    private func prepareColors(brightness: Double, theme: OceanTheme, lighting: SkyLighting?, reflection: Double) {
+        guard colors.isEmpty || lastTheme != theme || lastLighting != lighting || abs(lastReflection - reflection) > 0.001 || abs(brightness - lastBrightness) > 0.001 else { return }
+        lastLighting = lighting
+        lastReflection = reflection
         lastBrightness = brightness
         lastTheme = theme
         colors = (0..<colorCount).map {
-            theme.shade(Double($0) / Double(colorCount - 1), brightness: brightness)
+            theme.shade(Double($0) / Double(colorCount - 1), brightness: brightness, lighting: lighting)
         }
+        let reflected = colors.enumerated().map { index, color -> CGColor in
+            guard let components = color.components, components.count >= 3 else { return color }
+            let shade = Double(index) / Double(colorCount - 1)
+            let base = OceanRGB(components[0], components[1], components[2])
+            let golden = OceanRGB(1.0, 0.62, 0.29) * (shade * (0.62 + 0.38 * shade) * brightness)
+            let mixed = base + (golden - base) * reflection * 0.68
+            return CGColor(srgbRed: min(1, mixed.x), green: min(1, mixed.y), blue: min(1, mixed.z), alpha: 1)
+        }
+        colors.append(contentsOf: reflected)
     }
 
     private func prepareGrid(width: Double, height: Double, stepX: Double, stepY: Double) {
@@ -453,7 +610,7 @@ final class OceanRenderer {
         return Cell(glyph: glyph, shade: min(colorCount - 1, Int(shade * Double(colorCount - 1))))
     }
 
-    func draw(in context: CGContext, bounds: CGRect, time: Double, settings: OceanSettings, weather: WeatherSnapshot? = nil, transitionWeather: Bool = true) {
+    func draw(in context: CGContext, bounds: CGRect, time: Double, settings: OceanSettings, weather: WeatherSnapshot? = nil, transitionWeather: Bool = true, date: Date = Date()) {
         guard bounds.width > 1, bounds.height > 1 else { return }
         let settings = settings.validated()
         let liveWeather = weather
@@ -461,6 +618,7 @@ final class OceanRenderer {
         if statusTheme != settings.theme {
             statusTheme = settings.theme
             cachedClockLine = nil
+            cachedDateLine = nil
             cachedBatteryLine = nil
             cachedWeatherLine = nil
         }
@@ -475,6 +633,15 @@ final class OceanRenderer {
 
         let width = Double(bounds.width)
         let height = Double(bounds.height)
+        let lighting = settings.sky.lighting(at: date)
+        refreshBattery(settings.showBattery)
+        let baseSize = max(10, min(48, min(width * 0.041, height * 0.065)))
+        let hasStatus = settings.showClock || battery != nil || liveWeather != nil
+        let clockSize = min(baseSize * settings.clock.size, height * 0.085)
+        let center = settings.showClock ? settings.clock.position.anchor(width: width, clockSize: clockSize) : 0.5
+        let halfWidth = hasStatus ? min(0.45, max(0.13, (clockSize * 3.6 + 8) / width)) : -1
+        let solarX = lighting?.sunPosition(statusCenter: center, hasStatus: hasStatus) ?? 0.5
+        let reflection = settings.theme == .monochrome ? 0 : (lighting?.twilight ?? 0) * max(0.10, 1 - (weather?.cloudCover ?? 0) / 100)
         // Use the same typography in logical display points on every monitor.
         // Only scale down when the actual view is a small preview.
         let referenceScale = max(0.28, min(1.0, min(width / 1000, height / 650)))
@@ -494,7 +661,7 @@ final class OceanRenderer {
             windMotion = targetWind
         }
         lastWeatherTime = time
-        prepareColors(brightness: settings.brightness * seaBrightness, theme: settings.theme)
+        prepareColors(brightness: settings.brightness * seaBrightness, theme: settings.theme, lighting: lighting, reflection: reflection)
         guard let font else { return }
 
         let stepX = Double(cellWidth)
@@ -542,7 +709,14 @@ final class OceanRenderer {
                 occupied[cellIndex] = true
                 let cell = sampleCell(sample, geometry: geometry, cameraHeight: 2.32)
                 guard cell.glyph != 0 else { continue }
-                let shade = max(1, cell.shade)
+                var shade = max(1, cell.shade)
+                if reflection > 0.02 && shade > colorCount / 3 {
+                    let depth = max(0, 0.73 - screenY / height)
+                    let beamWidth = 0.018 + depth * 0.12
+                    let drift = 0.014 * sin(geometry.z * 0.16 + time * 0.22)
+                    let distance = abs(screenX / width - solarX - drift)
+                    if distance < beamWidth * (0.45 + 0.65 * geometry.detail) { shade += colorCount }
+                }
                 batches[shade].glyphs.append(glyphs[cell.glyph])
                 batches[shade].positions.append(CGPoint(x: screenX, y: screenY + baseline))
             }
@@ -553,16 +727,23 @@ final class OceanRenderer {
             CTFontDrawGlyphs(font, batches[i].glyphs, batches[i].positions, batches[i].glyphs.count, context)
         }
 
+        if let lighting {
+            let cover = weather?.cloudCover ?? 0
+            weatherArtwork.drawSky(in: context, width: width, height: height, time: time,
+                                   lighting: lighting, cloudCover: cover, brightness: settings.brightness,
+                                   theme: settings.theme, statusCenter: center, statusHalfWidth: halfWidth, solarX: solarX)
+        }
         if let weather {
             weatherArtwork.draw(in: context, width: width, height: height, time: time,
-                                weather: weather, brightness: settings.brightness, theme: settings.theme)
+                                weather: weather, brightness: settings.brightness, theme: settings.theme,
+                                statusCenter: center, statusHalfWidth: halfWidth, dynamicSky: lighting != nil)
         }
-        drawStatus(in: context, width: width, height: height, settings: settings, weather: liveWeather)
+        drawStatus(in: context, width: width, height: height, settings: settings, weather: liveWeather,
+                   date: date, baseSize: baseSize, clockSize: clockSize, center: center)
     }
 
-    private func drawStatus(in context: CGContext, width: Double, height: Double,
-                            settings: OceanSettings, weather: WeatherSnapshot?) {
-        if settings.showBattery {
+    private func refreshBattery(_ enabled: Bool) {
+        if enabled {
             let now = CACurrentMediaTime()
             if now - lastBatteryRead >= 2 {
                 battery = batteryReader()
@@ -572,41 +753,82 @@ final class OceanRenderer {
             battery = nil
             lastBatteryRead = -.infinity
         }
+    }
 
-        let size = max(10, min(48, min(width * 0.041, height * 0.065)))
-        let hasBattery = battery != nil && settings.showBattery
+    private func clockColor(_ settings: OceanSettings) -> CGColor {
+        switch settings.clock.color {
+        case .theme:
+            return settings.theme == .midnight
+                ? statusColor(0.48, 0.79, 0.87, brightness: settings.brightness)
+                : settings.theme.shade(0.86, brightness: settings.brightness)
+        case .white: return statusColor(0.95, 0.97, 1, brightness: settings.brightness)
+        case .soft: return statusColor(0.57, 0.62, 0.65, brightness: settings.brightness)
+        }
+    }
+
+    private func drawStatus(in context: CGContext, width: Double, height: Double,
+                            settings: OceanSettings, weather: WeatherSnapshot?, date: Date,
+                            baseSize: Double, clockSize: Double, center: Double) {
+        let clock = settings.clock
+        let hasBattery = battery != nil
+        let batterySize = max(4.5, min(15, baseSize * 0.32))
+        let labelSize = max(4.5, min(12, width / 100))
+        let dateSize = max(5, clockSize * 0.36)
+        let gap = max(2, min(8, height * 0.010))
+        let showDate = settings.showClock && clock.date
+        let rowHeights = [settings.showClock ? clockSize * 1.18 : 0, showDate ? dateSize * 1.2 : 0,
+                          hasBattery ? batterySize * 1.25 : 0, weather != nil ? labelSize * 1.25 : 0].filter { $0 > 0 }
+        guard !rowHeights.isEmpty else { return }
+        let total = rowHeights.reduce(0, +) + gap * Double(rowHeights.count - 1)
+        // Allocate one compact block above the waves; all rows share the selected center.
+        var top = min(height * 0.967, height * 0.865 + total / 2)
+        func rowY(_ rowHeight: Double) -> Double {
+            let y = top - rowHeight / 2
+            top -= rowHeight + gap
+            return y
+        }
+        let x = width * center
+        func centered(_ line: CTLine, y: Double) {
+            let lineWidth = CTLineGetTypographicBounds(line, nil, nil, nil)
+            drawLine(line, in: context, x: max(2, min(width - lineWidth - 2, x - lineWidth / 2)), centerY: y)
+        }
 
         if settings.showClock {
-            let now = Date()
-            let second = floor(now.timeIntervalSince1970)
-            if second != clockSecond || lastClockFormat != settings.useTwelveHourClock {
-                clockFormatter.dateFormat = settings.useTwelveHourClock ? "hh:mm:ss a" : "HH:mm:ss"
-                cachedClock = clockFormatter.string(from: now)
+            let second = floor(date.timeIntervalSince1970 / (clock.seconds ? 1 : 60))
+            let format = (settings.useTwelveHourClock ? "hh:mm" : "HH:mm") + (clock.seconds ? ":ss" : "") + (settings.useTwelveHourClock ? " a" : "")
+            if second != clockSecond || lastClockFormat != format {
+                clockFormatter.dateFormat = format
+                cachedClock = clockFormatter.string(from: date)
                 clockSecond = second
-                lastClockFormat = settings.useTwelveHourClock
+                lastClockFormat = format
                 cachedClockLine = nil
             }
-            if cachedClockLine == nil || cachedClockSize != size || cachedClockBrightness != settings.brightness {
-                let color = settings.theme == .midnight
-                    ? statusColor(0.48, 0.79, 0.87, brightness: settings.brightness)
-                    : settings.theme.shade(0.86, brightness: settings.brightness)
-                cachedClockLine = makeLine(cachedClock, size: size, color: color)
-                cachedClockSize = size
+            if cachedClockLine == nil || cachedClockSize != clockSize || cachedClockBrightness != settings.brightness ||
+                cachedClockStyle != clock.style || cachedClockColor != clock.color {
+                cachedClockLine = makeLine(cachedClock, size: clockSize, color: clockColor(settings), font: clock.style.font(size: clockSize))
+                cachedClockSize = clockSize
                 cachedClockBrightness = settings.brightness
+                cachedClockStyle = clock.style
+                if cachedClockColor != clock.color { cachedDateLine = nil }
+                cachedClockColor = clock.color
             }
-            guard let line = cachedClockLine else { return }
-            let lineWidth = CTLineGetTypographicBounds(line, nil, nil, nil)
-            drawLine(line, in: context, x: (width - lineWidth) / 2,
-                     centerY: height * (weather != nil ? 0.905 : (hasBattery ? 0.894 : 0.865)))
+            if let line = cachedClockLine { centered(line, y: rowY(clockSize * 1.18)) }
         }
-
-        if let battery, hasBattery {
-            drawBattery(battery, in: context, width: width,
-                        centerY: height * (settings.showClock ? (weather != nil ? 0.845 : 0.827) : (weather != nil ? 0.9 : 0.865)),
-                        size: max(4.5, min(15, size * 0.32)), brightness: settings.brightness)
+        if showDate {
+            let dateText = dateFormatter.string(from: date)
+            if cachedDateLine == nil || cachedDateText != dateText || cachedDateSize != dateSize || cachedDateBrightness != settings.brightness {
+                cachedDateLine = makeLine(dateText, size: dateSize, color: clockColor(settings).copy(alpha: 0.78) ?? clockColor(settings))
+                cachedDateText = dateText
+                cachedDateSize = dateSize
+                cachedDateBrightness = settings.brightness
+            }
+            if let line = cachedDateLine { centered(line, y: rowY(dateSize * 1.2)) }
+        }
+        if let battery {
+            drawBattery(battery, in: context, width: width, centerX: x, centerY: rowY(batterySize * 1.25),
+                        size: batterySize, brightness: settings.brightness)
         }
         if let weather {
-            let labelSize = max(4.5, min(12, width / 100))
             let color = settings.theme == .midnight
                 ? statusColor(0.25, 0.52, 0.61, brightness: settings.brightness)
                 : settings.theme.shade(0.65, brightness: settings.brightness)
@@ -617,10 +839,7 @@ final class OceanRenderer {
                 cachedWeatherSize = labelSize
                 cachedWeatherBrightness = settings.brightness
             }
-            guard let line = cachedWeatherLine else { return }
-            let lineWidth = CTLineGetTypographicBounds(line, nil, nil, nil)
-            let y = settings.showClock && hasBattery ? 0.792 : (settings.showClock || hasBattery ? 0.825 : 0.865)
-            drawLine(line, in: context, x: (width - lineWidth) / 2, centerY: height * y)
+            if let line = cachedWeatherLine { centered(line, y: rowY(labelSize * 1.25)) }
         }
     }
 
@@ -629,8 +848,8 @@ final class OceanRenderer {
                 blue: min(1, blue * brightness), alpha: 1)
     }
 
-    private func makeLine(_ text: String, size: Double, color: CGColor) -> CTLine {
-        let font = CTFontCreateWithName("Menlo-Regular" as CFString, size, nil)
+    private func makeLine(_ text: String, size: Double, color: CGColor, font: CTFont? = nil) -> CTLine {
+        let font = font ?? CTFontCreateWithName("Menlo-Regular" as CFString, size, nil)
         let attributed = NSAttributedString(string: text, attributes: [
             NSAttributedString.Key(kCTFontAttributeName as String): font,
             NSAttributedString.Key(kCTForegroundColorAttributeName as String): color
@@ -647,7 +866,7 @@ final class OceanRenderer {
     }
 
     private func drawBattery(_ battery: BatteryStatus, in context: CGContext, width: Double,
-                             centerY: Double, size: Double, brightness: Double) {
+                             centerX: Double, centerY: Double, size: Double, brightness: Double) {
         let charging = battery.state == .charging
         let color: CGColor
         if statusTheme == .midnight {
@@ -670,7 +889,7 @@ final class OceanRenderer {
         let terminalWidth = size * 0.19
         let gap = size * 0.68
         let totalWidth = bodyWidth + terminalWidth + gap + textWidth
-        let start = (width - totalWidth) / 2
+        let start = max(2, min(width - totalWidth - 2, centerX - totalWidth / 2))
         let body = CGRect(x: start, y: centerY - bodyHeight / 2, width: bodyWidth, height: bodyHeight)
         let radius = size * 0.15
         let border = max(0.6, size * 0.085)

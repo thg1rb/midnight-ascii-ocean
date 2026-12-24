@@ -58,6 +58,13 @@ struct RenderPreview {
         if arguments.count > 11, let atmosphere = OceanAtmosphere(rawValue: arguments[11]) {
             settings.atmosphere = atmosphere
         }
+        if arguments.count > 12, let sky = SkyMode(rawValue: arguments[12]) { settings.sky = sky }
+        if arguments.count > 13, let position = ClockPosition(rawValue: arguments[13]) { settings.clock.position = position }
+        if arguments.count > 14, let style = ClockStyle(rawValue: arguments[14]) { settings.clock.style = style }
+        if arguments.count > 15 { settings.clock.date = arguments[15] == "date" }
+        if arguments.count > 16 { settings.clock.seconds = arguments[16] != "minutes" }
+        if arguments.count > 17, let size = Double(arguments[17]) { settings.clock.size = size }
+        if arguments.count > 18, let color = ClockColor(rawValue: arguments[18]) { settings.clock.color = color }
         let start = CFAbsoluteTimeGetCurrent()
         for frame in 0..<60 {
             renderer.draw(in: context, bounds: bounds, time: 8 + Double(frame) / 30 * settings.speed, settings: settings, weather: weather)

@@ -9,6 +9,8 @@ final class WeatherArtwork {
     private var glyphs: [CGGlyph] = []
     private var positions: [[CGPoint]] = Array(repeating: [], count: 5)
     private var marks: [[CGGlyph]] = Array(repeating: [], count: 5)
+    private var statusCenter = 0.5
+    private var statusHalfWidth = 0.13
 
     private func noise(_ seed: Int) -> Double {
         var value = UInt64(truncatingIfNeeded: seed) &+ 0x9e3779b97f4a7c15
@@ -39,18 +41,22 @@ final class WeatherArtwork {
     }
 
     private func statusFade(x: Double, y: Double) -> Double {
-        if y < 0.76 || y > 0.98 { return 1 }
-        return min(1, max(0, (abs(x - 0.5) - 0.13) / 0.15))
+        if statusHalfWidth < 0 || y < 0.76 || y > 0.98 { return 1 }
+        return min(1, max(0, (abs(x - statusCenter) - statusHalfWidth) / 0.12))
     }
 
     func draw(in context: CGContext, width: Double, height: Double, time: Double,
-              weather: WeatherSnapshot, brightness: Double, theme: OceanTheme) {
+              weather: WeatherSnapshot, brightness: Double, theme: OceanTheme,
+              statusCenter: Double = 0.5, statusHalfWidth: Double = 0.13,
+              dynamicSky: Bool = false) {
+        self.statusCenter = statusCenter
+        self.statusHalfWidth = statusHalfWidth
         let scale = min(1, max(0.32, min(width / 1000, height / 650)))
         prepare(size: 10.8 * scale)
 
         switch weather.kind {
         case .clear:
-            drawClear(width: width, height: height, time: time, isDay: weather.isDay)
+            if !dynamicSky { drawClear(width: width, height: height, time: time, isDay: weather.isDay) }
         case .cloudy:
             drawClouds(width: width, height: height, time: time, density: 0.75)
         case .fog:
@@ -85,6 +91,111 @@ final class WeatherArtwork {
         }
     }
 
+    /// ASCII celestial light is independent of the weather overlay and retains a black sky.
+    func drawSky(in context: CGContext, width: Double, height: Double, time: Double,
+                 lighting: SkyLighting, cloudCover: Double, brightness: Double, theme: OceanTheme,
+                 statusCenter: Double, statusHalfWidth: Double, solarX: Double) {
+        self.statusCenter = statusCenter
+        self.statusHalfWidth = statusHalfWidth
+        let scale = min(1, max(0.32, min(width / 1000, height / 650)))
+        prepare(size: 10.8 * scale)
+        let visibility = max(0.06, 1 - cloudCover / 100 * 0.92)
+        let night = lighting.moonOpacity * visibility
+        let warm = lighting.twilight * max(0.28, visibility)
+        let celestialX = solarX
+
+        if night > 0.04 {
+            for i in 0..<180 {
+                let x = 0.025 + noise(i * 13 + 71) * 0.95
+                let y = 0.765 + noise(i * 17 + 12) * 0.215
+                let twinkle = 0.66 + 0.34 * sin(time * 0.17 + Double(i) * 1.61)
+                let opacity = night * statusFade(x: x, y: y)
+                guard noise(i * 29 + 17) < opacity * 0.78 else { continue }
+                let bright = noise(i * 39) * twinkle
+                add(bright > 0.83 ? 8 : 1, x * width, y * height, tone: bright > 0.70 ? 3 : (bright > 0.35 ? 2 : 1))
+            }
+        }
+        flushSky(in: context, theme: theme, brightness: brightness * max(0.15, night), warm: false)
+
+        let moonOpacity = night * (1 - lighting.twilight * 0.94)
+        if moonOpacity > 0.04 {
+            prepare(size: 10.8 * scale)
+            let moonX = statusCenter > 0.65 ? 0.17 : 0.83
+            drawCelestial(width: width, height: height, x: moonX, y: 0.90,
+                          sun: false, opacity: moonOpacity, radiusScale: 0.043)
+            flushSky(in: context, theme: theme, brightness: brightness * moonOpacity, warm: false)
+        }
+        prepare(size: 10.8 * scale)
+        let solarOpacity = max(lighting.daylight, lighting.twilight * 0.85) * visibility
+        if solarOpacity > 0.04 {
+            drawCelestial(width: width, height: height, x: celestialX, y: lighting.sunY,
+                          sun: true, opacity: solarOpacity, radiusScale: 0.047)
+        }
+        // Sparse, horizontal trails of twilight light, laid out in logical glyph cells.
+        if warm > 0.04 {
+            let columns = max(30, min(220, Int(width / (fontSize * 0.64))))
+            for row in 0..<7 {
+                let y = 0.748 + Double(row) * 0.009
+                for column in 0..<columns {
+                    let x = (Double(column) + 0.5) / Double(columns)
+                    let distance = (x - celestialX) / 0.32
+                    let glow = exp(-distance * distance * 1.1) * (1 - Double(row) / 7)
+                    let strand = 0.5 + 0.5 * sin(x * 78 + Double(row) * 1.7 + time * 0.035)
+                    let intensity = glow * (0.42 + 0.58 * strand) * warm * statusFade(x: x, y: y)
+                    let seed = column * 319 + row * 59
+                    if noise(seed) < intensity * 0.70 {
+                        add(intensity > 0.36 ? 5 : 2, x * width, y * height, tone: intensity > 0.5 ? 2 : 1)
+                    }
+                }
+            }
+        }
+        flushSky(in: context, theme: theme, brightness: brightness * max(0.18, max(solarOpacity, warm)), warm: true)
+    }
+
+    private func drawCelestial(width: Double, height: Double, x: Double, y: Double,
+                               sun: Bool, opacity: Double, radiusScale: Double) {
+        let radius = min(height * radiusScale, width * radiusScale)
+        let spacing = max(2.6, fontSize * 0.70)
+        let cx = x * width
+        let cy = y * height
+        let extent = radius * (sun ? 1.22 : 1)
+        for dy in stride(from: -extent, through: extent, by: spacing) {
+            for dx in stride(from: -extent, through: extent, by: spacing) {
+                let distance = hypot(dx, dy) / max(1, radius)
+                let pointX = (cx + dx) / width, pointY = (cy + dy) / height
+                guard statusFade(x: pointX, y: pointY) > 0.3 else { continue }
+                if sun {
+                    if distance <= 1 {
+                        let band = 0.5 + 0.5 * sin(dy / spacing * 0.9 + dx / spacing * 0.23)
+                        let tone = distance > 0.80 ? 2 : (band > 0.56 ? 4 : 3)
+                        add(distance > 0.84 ? 2 : (band > 0.56 ? 7 : 6), cx + dx, cy + dy, tone: tone)
+                    } else if distance < 1.22 && opacity > 0.45 && abs(sin(atan2(dy, dx) * 7)) < 0.21 {
+                        add(1, cx + dx, cy + dy, tone: 1)
+                    }
+                } else if distance <= 1 && hypot(dx - radius * 0.48, dy) > radius * 0.91 {
+                    add(distance > 0.82 ? 2 : 7, cx + dx, cy + dy, tone: distance > 0.82 ? 2 : 4)
+                }
+            }
+        }
+    }
+
+    private func flushSky(in context: CGContext, theme: OceanTheme, brightness: Double, warm: Bool) {
+        guard let font else { return }
+        let warmPalette: [OceanRGB] = [OceanRGB(0.12, 0.045, 0.030), OceanRGB(0.40, 0.15, 0.07),
+            OceanRGB(0.68, 0.31, 0.12), OceanRGB(0.91, 0.55, 0.24), OceanRGB(1, 0.83, 0.47)]
+        for i in marks.indices where !marks[i].isEmpty {
+            let color: CGColor
+            if warm && theme != .monochrome {
+                let rgb = warmPalette[i] * brightness
+                color = CGColor(srgbRed: min(1, rgb.x), green: min(1, rgb.y), blue: min(1, rgb.z), alpha: 1)
+            } else {
+                color = theme.shade([0.18, 0.37, 0.55, 0.76, 0.96][i], brightness: brightness)
+            }
+            context.setFillColor(color)
+            CTFontDrawGlyphs(font, marks[i], positions[i], marks[i].count, context)
+        }
+    }
+
     private func drawClear(width: Double, height: Double, time: Double, isDay: Bool) {
         // A quiet upper sky, with a small crescent and sparse points outside the clock.
         if !isDay {
@@ -99,7 +210,7 @@ final class WeatherArtwork {
         }
         let radius = min(height * 0.044, width * 0.040)
         let spacing = max(3, fontSize * 0.65)
-        let centerX = width * 0.84
+        let centerX = width * (statusCenter > 0.65 ? 0.16 : 0.84)
         let centerY = height * 0.90
         for y in stride(from: -radius, through: radius, by: spacing) {
             for x in stride(from: -radius, through: radius, by: spacing) {

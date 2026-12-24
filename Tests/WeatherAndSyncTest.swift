@@ -9,10 +9,13 @@ struct WeatherAndSyncTest {
         precondition(migrated.showClock && migrated.useTwelveHourClock && migrated.showBattery)
         precondition(!migrated.dynamicWeather && migrated.syncMonitors && migrated.energySaver)
         precondition(migrated.theme == .midnight && migrated.atmosphere == .classic)
+        precondition(migrated.sky == .classic && migrated.clock == ClockCustomization())
         var enabled = migrated
         enabled.dynamicWeather = true
         precondition(!enabled.validated().dynamicWeather)
         enabled.weatherLocation = WeatherLocation(name: "Test city", latitude: 13.75, longitude: 100.5)
+        enabled.sky = .automatic
+        enabled.clock = ClockCustomization(seconds: false, date: true, size: 1.25, position: .right, style: .minimal, color: .white)
         let roundTrip = try JSONDecoder().decode(OceanSettings.self, from: JSONEncoder().encode(enabled))
         precondition(roundTrip == enabled && roundTrip.validated().dynamicWeather)
 
@@ -37,7 +40,7 @@ struct WeatherAndSyncTest {
             precondition(OceanPreset.matching(selected) == preset)
             precondition(selected.weatherLocation == enabled.weatherLocation && selected.showClock == enabled.showClock)
             precondition(selected.syncMonitors == enabled.syncMonitors && selected.energySaver == enabled.energySaver)
-            precondition(!selected.dynamicWeather)
+            precondition(!selected.dynamicWeather && selected.sky == enabled.sky && selected.clock == enabled.clock)
             let stored = try JSONDecoder().decode(OceanSettings.self, from: JSONEncoder().encode(selected))
             precondition(stored == selected)
         }
@@ -58,21 +61,51 @@ struct WeatherAndSyncTest {
         let staticRain = OceanPreset.rainyOcean.applying(to: settings)
         precondition(staticRain.atmosphere == .rain && staticRain.theme == .deepOcean)
         precondition(WeatherService.shared.snapshot(enabled: false, location: enabled.weatherLocation) == nil)
-        print("PASS: settings migration, weather classification, deterministic synchronized animation, themes, and presets")
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        func dateAt(_ hour: Int) -> Date {
+            calendar.date(from: DateComponents(year: 2026, month: 12, day: 23, hour: hour))!
+        }
+        precondition(SkyMode.automatic.lighting(at: dateAt(6), calendar: calendar)?.title == "Sunrise")
+        precondition(SkyMode.automatic.lighting(at: dateAt(12), calendar: calendar)?.daylight == 1)
+        precondition(SkyMode.automatic.lighting(at: dateAt(18), calendar: calendar)?.title == "Sunset")
+        precondition(SkyMode.automatic.lighting(at: dateAt(0), calendar: calendar)?.moonOpacity == 1)
+        precondition(SkyMode.classic.lighting(at: dateAt(12)) == nil)
+        var skies = Set<Data>()
+        for sky in [SkyMode.classic, .dawn, .day, .dusk, .night] {
+            var scene = settings
+            scene.sky = sky
+            precondition(skies.insert(render(time: 27, settings: scene, weather: nil, date: dateAt(12))).inserted, "Distinct sky scenes must have distinct renders")
+        }
+        var custom = settings
+        custom.showClock = true
+        custom.clock = enabled.clock
+        custom.sky = .dusk
+        let clockRender = render(time: 27, settings: custom, weather: nil, date: dateAt(12))
+        precondition(clockRender == render(time: 27, settings: custom, weather: nil, date: dateAt(12)))
+        custom.clock.position = .left
+        precondition(clockRender != render(time: 27, settings: custom, weather: nil, date: dateAt(12)))
+        custom.clock.position = .center
+        custom.clock.seconds = true
+        custom.clock.style = .classic
+        precondition(clockRender != render(time: 27, settings: custom, weather: nil, date: dateAt(12)))
+        custom.clock.size = 99
+        precondition(custom.validated().clock.size == ClockCustomization.sizeRange.upperBound)
+        print("PASS: settings migration, weather classification, deterministic synchronized animation, themes, presets, dynamic sky, and clock customization")
 
         if CommandLine.arguments.contains("--live") {
             try liveWeatherCheck()
         }
     }
 
-    private static func render(time: Double, settings: OceanSettings, weather: WeatherSnapshot?) -> Data {
+    private static func render(time: Double, settings: OceanSettings, weather: WeatherSnapshot?, date: Date = Date(timeIntervalSince1970: 0)) -> Data {
         let width = 640
         let height = 400
         let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
                                 bytesPerRow: width * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
                                 bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
         OceanRenderer(batteryReader: { nil }).draw(in: context, bounds: CGRect(x: 0, y: 0, width: width, height: height),
-                                                    time: time, settings: settings, weather: weather)
+                                                    time: time, settings: settings, weather: weather, date: date)
         return Data(bytes: context.data!, count: width * height * 4)
     }
 

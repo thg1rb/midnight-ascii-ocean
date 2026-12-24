@@ -205,7 +205,8 @@ private final class OceanPreviewView: NSView {
         } else {
             status = "\(settings.theme.title) · \(settings.atmosphere.title)"
         }
-        let text = paused ? "Paused — \(status)" : status
+        let sky = settings.sky.lighting(at: Date()).map { " · \($0.title)" } ?? ""
+        let text = paused ? "Paused — \(status)\(sky)" : status + sky
         if text != lastStatus {
             lastStatus = text
             statusChanged?(text)
@@ -233,6 +234,15 @@ final class OceanOptionsController: NSObject, NSWindowDelegate {
     private let atmospherePopup = NSPopUpButton()
     private let clockSwitch = NSButton(checkboxWithTitle: "Show clock", target: nil, action: nil)
     private let clockFormat = NSPopUpButton()
+    private let clockSeconds = NSButton(checkboxWithTitle: "Show seconds", target: nil, action: nil)
+    private let clockDate = NSButton(checkboxWithTitle: "Show date", target: nil, action: nil)
+    private let clockPosition = NSPopUpButton()
+    private let clockStyle = NSPopUpButton()
+    private let clockColor = NSPopUpButton()
+    private let clockSize = NSSlider(value: 1, minValue: ClockCustomization.sizeRange.lowerBound,
+                                    maxValue: ClockCustomization.sizeRange.upperBound, target: nil, action: nil)
+    private let clockSizeValue = NSTextField(labelWithString: "")
+    private let skyPopup = NSPopUpButton()
     private let batterySwitch = NSButton(checkboxWithTitle: "Show battery status", target: nil, action: nil)
     private let syncSwitch = NSButton(checkboxWithTitle: "Synchronize wave motion across displays", target: nil, action: nil)
     private let energySwitch = NSButton(checkboxWithTitle: "Reduce frame rate on battery or in Low Power Mode", target: nil, action: nil)
@@ -241,7 +251,7 @@ final class OceanOptionsController: NSObject, NSWindowDelegate {
     private let searchButton = NSButton(title: "Search", target: nil, action: nil)
     private let locationPopup = NSPopUpButton()
     private let weatherStatus = NSTextField(labelWithString: "")
-    private let sectionSelector = NSSegmentedControl(labels: ["Appearance", "Weather", "Displays", "Performance"],
+    private let sectionSelector = NSSegmentedControl(labels: ["Appearance", "Sky", "Clock", "Displays", "Power"],
                                                       trackingMode: .selectOne, target: nil, action: nil)
     private var sections: [NSView] = []
     private var locations: [WeatherLocation] = []
@@ -390,20 +400,22 @@ final class OceanOptionsController: NSObject, NSWindowDelegate {
         themePopup.setAccessibilityLabel("Color theme")
         atmospherePopup.addItems(withTitles: OceanAtmosphere.allCases.map(\.title))
         atmospherePopup.setAccessibilityLabel("Atmosphere")
-        clockFormat.addItems(withTitles: ["24-hour (HH:mm:ss)", "12-hour (AM/PM)"])
+        skyPopup.addItems(withTitles: SkyMode.allCases.map(\.title))
+        skyPopup.setAccessibilityLabel("Dynamic Sky")
+        clockFormat.addItems(withTitles: ["24-hour", "12-hour (AM/PM)"])
+        clockPosition.addItems(withTitles: ClockPosition.allCases.map(\.title))
+        clockPosition.setAccessibilityLabel("Clock position")
+        clockStyle.addItems(withTitles: ClockStyle.allCases.map(\.title))
+        clockStyle.setAccessibilityLabel("Clock style")
+        clockColor.addItems(withTitles: ClockColor.allCases.map(\.title))
+        clockColor.setAccessibilityLabel("Clock color")
         clockFormat.setAccessibilityLabel("Clock format")
 
-        for control in [themePopup, atmospherePopup, clockFormat, clockSwitch,
-                        batterySwitch, syncSwitch, energySwitch, weatherSwitch] as [NSControl] {
+        for control in [themePopup, atmospherePopup, skyPopup, clockFormat, clockSwitch, clockSeconds,
+                        clockDate, clockPosition, clockStyle, clockColor, batterySwitch, syncSwitch, energySwitch, weatherSwitch] as [NSControl] {
             control.target = self
             control.action = #selector(controlChanged)
         }
-
-        let clockRow = NSStackView(views: [clockSwitch, clockFormat])
-        clockRow.alignment = .centerY
-        clockRow.spacing = 10
-        clockSwitch.widthAnchor.constraint(equalToConstant: 108).isActive = true
-        clockFormat.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
         let appearance = vertical([
             labeledRow("Preset", presetPopup),
@@ -412,8 +424,7 @@ final class OceanOptionsController: NSObject, NSWindowDelegate {
             separator(),
             sliderRow("Wave speed", speedSlider, speedValue),
             sliderRow("Character size", sizeSlider, sizeValue),
-            sliderRow("Brightness", brightnessSlider, brightnessValue),
-            separator(), clockRow, batterySwitch
+            sliderRow("Brightness", brightnessSlider, brightnessValue)
         ], spacing: 11)
 
         cityField.placeholderString = "Search for a city"
@@ -437,10 +448,26 @@ final class OceanOptionsController: NSObject, NSWindowDelegate {
         attribution.setAccessibilityLabel("Open-Meteo weather data")
         attribution.setContentHuggingPriority(.defaultHigh, for: .horizontal)
         let weather = vertical([
-            labeledRow("Atmosphere", atmospherePopup),
+            labeledRow("Dynamic Sky", skyPopup),
+            detail("Follow local time or choose a fixed sunrise, day, sunset, or starry night."),
+            separator(), labeledRow("Atmosphere", atmospherePopup),
             detail("Choose an offline scene, or let live weather determine the atmosphere."),
             separator(), weatherSwitch, cityRow, locationPopup, weatherStatus, attribution
         ], spacing: 11)
+
+        let dateRow = NSStackView(views: [clockSeconds, clockDate])
+        dateRow.distribution = .fillEqually
+        let clock = vertical([
+            clockSwitch,
+            labeledRow("Time format", clockFormat),
+            dateRow,
+            labeledRow("Position", clockPosition),
+            labeledRow("Style", clockStyle),
+            labeledRow("Color", clockColor),
+            sliderRow("Clock size", clockSize, clockSizeValue),
+            separator(), batterySwitch,
+            detail("The date, battery, and weather details share the clock's alignment.")
+        ], spacing: 10)
 
         let displays = vertical([
             syncSwitch,
@@ -451,7 +478,7 @@ final class OceanOptionsController: NSObject, NSWindowDelegate {
             energySwitch,
             detail("Run at 20 FPS on battery or in Low Power Mode, and 30 FPS otherwise. Live Preview runs at 15 FPS.")
         ], spacing: 10)
-        sections = [appearance, weather, displays, performance]
+        sections = [appearance, weather, clock, displays, performance]
 
         sectionSelector.target = self
         sectionSelector.action = #selector(sectionChanged)
@@ -519,7 +546,11 @@ final class OceanOptionsController: NSObject, NSWindowDelegate {
             syncMonitors: syncSwitch.state == .on,
             energySaver: energySwitch.state == .on,
             theme: OceanTheme.allCases[themePopup.indexOfSelectedItem],
-            atmosphere: OceanAtmosphere.allCases[atmospherePopup.indexOfSelectedItem]
+            atmosphere: OceanAtmosphere.allCases[atmospherePopup.indexOfSelectedItem],
+            sky: SkyMode.allCases[skyPopup.indexOfSelectedItem],
+            clock: ClockCustomization(seconds: clockSeconds.state == .on, date: clockDate.state == .on,
+                                      size: clockSize.doubleValue, position: ClockPosition.allCases[clockPosition.indexOfSelectedItem],
+                                      style: ClockStyle.allCases[clockStyle.indexOfSelectedItem], color: ClockColor.allCases[clockColor.indexOfSelectedItem])
         )
     }
 
@@ -529,6 +560,13 @@ final class OceanOptionsController: NSObject, NSWindowDelegate {
         brightnessSlider.doubleValue = settings.brightness
         themePopup.selectItem(at: OceanTheme.allCases.firstIndex(of: settings.theme)!)
         atmospherePopup.selectItem(at: OceanAtmosphere.allCases.firstIndex(of: settings.atmosphere)!)
+        skyPopup.selectItem(at: SkyMode.allCases.firstIndex(of: settings.sky)!)
+        clockSeconds.state = settings.clock.seconds ? .on : .off
+        clockDate.state = settings.clock.date ? .on : .off
+        clockSize.doubleValue = settings.clock.size
+        clockPosition.selectItem(at: ClockPosition.allCases.firstIndex(of: settings.clock.position)!)
+        clockStyle.selectItem(at: ClockStyle.allCases.firstIndex(of: settings.clock.style)!)
+        clockColor.selectItem(at: ClockColor.allCases.firstIndex(of: settings.clock.color)!)
         clockSwitch.state = settings.showClock ? .on : .off
         clockFormat.selectItem(at: settings.useTwelveHourClock ? 1 : 0)
         batterySwitch.state = settings.showBattery ? .on : .off
@@ -554,7 +592,10 @@ final class OceanOptionsController: NSObject, NSWindowDelegate {
         speedValue.stringValue = String(format: "%.2f×", speedSlider.doubleValue)
         sizeValue.stringValue = String(format: "%.0f%%", sizeSlider.doubleValue * 100)
         brightnessValue.stringValue = String(format: "%.0f%%", brightnessSlider.doubleValue * 100)
-        clockFormat.isEnabled = clockSwitch.state == .on
+        clockSizeValue.stringValue = String(format: "%.0f%%", clockSize.doubleValue * 100)
+        for control in [clockFormat, clockSeconds, clockDate, clockPosition, clockStyle, clockColor, clockSize] as [NSControl] {
+            control.isEnabled = clockSwitch.state == .on
+        }
         let enabled = weatherSwitch.state == .on
         cityField.isEnabled = enabled
         searchButton.isEnabled = enabled && locationTask == nil

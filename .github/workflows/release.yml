@@ -10,7 +10,7 @@ on:
         description: 'Version to build (an existing tag when publishing)'
         required: true
         type: string
-        default: 'v1.4.0'
+        default: 'v1.5.0'
       publish:
         description: 'Publish or verify the release for the existing version tag'
         required: true
@@ -64,6 +64,8 @@ jobs:
             -o build/render-preview
           build/render-preview build/preview.png 640 400 1 1 clock 12h charging rain
           test -s build/preview.png
+          build/render-preview build/sky-clock-preview.png 640 400 1 1 clock 12h charging none aurora classic dusk right minimal date minutes 1.25 white
+          test -s build/sky-clock-preview.png
           xcrun swiftc -O Sources/Weather.swift Sources/WeatherArtwork.swift Sources/OceanRenderer.swift Tests/WeatherAndSyncTest.swift \
             -framework AppKit -framework CoreText -framework IOKit \
             -o build/weather-sync-test

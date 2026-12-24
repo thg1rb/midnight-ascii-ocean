@@ -46,6 +46,16 @@ static NSPopUpButton *FindPopUp(NSView *view, NSString *label) {
     return nil;
 }
 
+static NSSegmentedControl *FindSections(NSView *view) {
+    if ([view isKindOfClass:NSSegmentedControl.class] &&
+        [[(NSSegmentedControl *)view accessibilityLabel] isEqualToString:@"Settings section"]) return (NSSegmentedControl *)view;
+    for (NSView *child in view.subviews) {
+        NSSegmentedControl *match = FindSections(child);
+        if (match) return match;
+    }
+    return nil;
+}
+
 static NSView *FindView(NSView *view, NSString *identifier) {
     if ([view.identifier isEqualToString:identifier]) return view;
     for (NSView *child in view.subviews) {
@@ -110,7 +120,29 @@ int main(int argc, const char *argv[]) {
         NSPopUpButton *preset = FindPopUp(sheet.contentView, @"Preset");
         NSPopUpButton *theme = FindPopUp(sheet.contentView, @"Color theme");
         NSView *livePreview = FindView(sheet.contentView, @"ocean-live-preview");
-        if (!preset || !theme || !livePreview) return 18;
+        NSPopUpButton *sky = FindPopUp(sheet.contentView, @"Dynamic Sky");
+        NSPopUpButton *clockPosition = FindPopUp(sheet.contentView, @"Clock position");
+        if (!preset || !theme || !livePreview || !sky || !clockPosition || !buttons[@"Show seconds"] || !buttons[@"Show date"]) return 18;
+        NSInteger originalSky = sky.indexOfSelectedItem;
+        NSInteger originalPosition = clockPosition.indexOfSelectedItem;
+        [sky selectItemAtIndex:4];
+        [NSApp sendAction:sky.action to:sky.target from:sky];
+        [clockPosition selectItemAtIndex:2];
+        [NSApp sendAction:clockPosition.action to:clockPosition.target from:clockPosition];
+        NSSegmentedControl *sections = FindSections(sheet.contentView);
+        if (!sections || sections.segmentCount != 5) return 23;
+        sections.selectedSegment = 1;
+        [NSApp sendAction:sections.action to:sections.target from:sections];
+        Pump(0.08);
+        if (sky.isHiddenOrHasHiddenAncestor) return 24;
+        [Snapshot(sheet.contentView) writeToFile:[output stringByAppendingPathComponent:@"settings-sky.png"] atomically:YES];
+        sections.selectedSegment = 2;
+        [NSApp sendAction:sections.action to:sections.target from:sections];
+        Pump(0.08);
+        if (clockPosition.isHiddenOrHasHiddenAncestor) return 25;
+        [Snapshot(sheet.contentView) writeToFile:[output stringByAppendingPathComponent:@"settings-clock.png"] atomically:YES];
+        sections.selectedSegment = 0;
+        [NSApp sendAction:sections.action to:sections.target from:sections];
         NSData *previewFirst = Snapshot(livePreview);
         Pump(0.3);
         if (!previewFirst || [previewFirst isEqualToData:Snapshot(livePreview)]) return 19;
@@ -136,8 +168,15 @@ int main(int argc, const char *argv[]) {
         if (!buttons[@"Show clock"] || !buttons[@"Show battery status"] || !format ||
             !buttons[@"Dynamic Weather"] || !buttons[@"Synchronize wave motion across displays"] ||
             !buttons[@"Reduce frame rate on battery or in Low Power Mode"]) return 16;
-        if (sliders.count != 3 || !buttons[@"Done"] || !buttons[@"Restore Defaults"] || !buttons[@"Cancel"]) return 8;
+        if (sliders.count != 4 || !buttons[@"Done"] || !buttons[@"Restore Defaults"] || !buttons[@"Cancel"]) return 8;
+        sky = FindPopUp(sheet.contentView, @"Dynamic Sky");
+        clockPosition = FindPopUp(sheet.contentView, @"Clock position");
+        if (sky.indexOfSelectedItem != originalSky || clockPosition.indexOfSelectedItem != originalPosition) return 22;
         NSArray *originalValues = [sliders valueForKey:@"doubleValue"];
+        NSInteger originalSeconds = [buttons[@"Show seconds"] state];
+        NSInteger originalDate = [buttons[@"Show date"] state];
+        NSInteger originalStyle = FindPopUp(sheet.contentView, @"Clock style").indexOfSelectedItem;
+        NSInteger originalColor = FindPopUp(sheet.contentView, @"Clock color").indexOfSelectedItem;
         NSInteger originalClock = [buttons[@"Show clock"] state];
         NSInteger originalBattery = [buttons[@"Show battery status"] state];
         NSInteger originalFormat = format.indexOfSelectedItem;
@@ -147,6 +186,12 @@ int main(int argc, const char *argv[]) {
         [(NSButton *)buttons[@"Show clock"] setState:NSControlStateValueOn];
         [(NSButton *)buttons[@"Show battery status"] setState:NSControlStateValueOn];
         [format selectItemAtIndex:1];
+        [sky selectItemAtIndex:4];
+        [clockPosition selectItemAtIndex:2];
+        [FindPopUp(sheet.contentView, @"Clock style") selectItemAtIndex:1];
+        [FindPopUp(sheet.contentView, @"Clock color") selectItemAtIndex:1];
+        [(NSButton *)buttons[@"Show seconds"] setState:NSControlStateValueOff];
+        [(NSButton *)buttons[@"Show date"] setState:NSControlStateValueOn];
         [Snapshot(sheet.contentView) writeToFile:[output stringByAppendingPathComponent:@"options-preview.png"] atomically:YES];
         for (NSSlider *slider in sliders) slider.doubleValue = slider.maxValue;
         [(NSButton *)buttons[@"Done"] performClick:nil];
@@ -161,7 +206,13 @@ int main(int argc, const char *argv[]) {
         if ([(NSButton *)buttons[@"Show clock"] state] != NSControlStateValueOn ||
             [(NSButton *)buttons[@"Show battery status"] state] != NSControlStateValueOn ||
             FindPopUp(reopened.contentView, @"Clock format").indexOfSelectedItem != 1 ||
-            FindPopUp(reopened.contentView, @"Color theme").indexOfSelectedItem != 2) return 17;
+            FindPopUp(reopened.contentView, @"Color theme").indexOfSelectedItem != 2 ||
+            FindPopUp(reopened.contentView, @"Dynamic Sky").indexOfSelectedItem != 4 ||
+            FindPopUp(reopened.contentView, @"Clock position").indexOfSelectedItem != 2 ||
+            FindPopUp(reopened.contentView, @"Clock style").indexOfSelectedItem != 1 ||
+            FindPopUp(reopened.contentView, @"Clock color").indexOfSelectedItem != 1 ||
+            [(NSButton *)buttons[@"Show seconds"] state] != NSControlStateValueOff ||
+            [(NSButton *)buttons[@"Show date"] state] != NSControlStateValueOn) return 17;
         for (NSSlider *slider in sliders) if (fabs(slider.doubleValue - slider.maxValue) > 0.001) return 9;
         for (NSUInteger i = 0; i < sliders.count; i++) {
             [(NSSlider *)sliders[i] setDoubleValue:[originalValues[i] doubleValue]];
@@ -170,6 +221,12 @@ int main(int argc, const char *argv[]) {
         [(NSButton *)buttons[@"Show battery status"] setState:originalBattery];
         [FindPopUp(reopened.contentView, @"Clock format") selectItemAtIndex:originalFormat];
         [FindPopUp(reopened.contentView, @"Color theme") selectItemAtIndex:originalTheme];
+        [FindPopUp(reopened.contentView, @"Dynamic Sky") selectItemAtIndex:originalSky];
+        [FindPopUp(reopened.contentView, @"Clock position") selectItemAtIndex:originalPosition];
+        [FindPopUp(reopened.contentView, @"Clock style") selectItemAtIndex:originalStyle];
+        [FindPopUp(reopened.contentView, @"Clock color") selectItemAtIndex:originalColor];
+        [(NSButton *)buttons[@"Show seconds"] setState:originalSeconds];
+        [(NSButton *)buttons[@"Show date"] setState:originalDate];
         [(NSButton *)buttons[@"Done"] performClick:nil];
         Pump(0.15);
 
