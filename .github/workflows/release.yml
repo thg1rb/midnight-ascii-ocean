@@ -10,7 +10,7 @@ on:
         description: 'Version to build (an existing tag when publishing)'
         required: true
         type: string
-        default: 'v1.6.1'
+        default: 'v1.7.0'
       publish:
         description: 'Publish or verify the release for the existing version tag'
         required: true

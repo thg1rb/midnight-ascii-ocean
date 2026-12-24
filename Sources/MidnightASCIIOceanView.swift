@@ -9,6 +9,20 @@ final class MidnightASCIIOceanView: ScreenSaverView {
     private var settings = OceanPreferences.load()
     private var weather: WeatherSnapshot?
     private var showStatus = true
+    private var targetRate = 30.0
+    private var rateStart = 30.0
+    private var rateChangedAt = 0.0
+
+    private func updateRate(at now: Double) {
+        let progress = min(1, max(0, (now - rateChangedAt) / 5))
+        let rate = rateStart + (targetRate - rateStart) * progress
+        let interval = 1.0 / rate
+        if interval != frameInterval {
+            frameInterval = interval
+            animationTimeInterval = interval
+        }
+    }
+
     private var frameInterval: CFTimeInterval = 1.0 / 30.0
     private var lastDrawTime: CFTimeInterval = 0
     private var phase = 7.2
@@ -103,6 +117,7 @@ final class MidnightASCIIOceanView: ScreenSaverView {
         }
         previousTick = now
 
+        if frameInterval != 1 / targetRate { updateRate(at: now) }
         if now - lastDrawTime >= frameInterval * 0.9 {
             lastDrawTime = now
             needsDisplay = true
@@ -120,10 +135,11 @@ final class MidnightASCIIOceanView: ScreenSaverView {
         let batteryPower = BatteryStatus.current()?.state == .onBattery
         let reduce = settings.energySaver && (batteryPower || ProcessInfo.processInfo.isLowPowerModeEnabled)
         let rate = isPreview ? 15.0 : (reduce ? 20.0 : 30.0)
-        let interval = 1.0 / rate
-        if interval != frameInterval {
-            frameInterval = interval
-            animationTimeInterval = interval
+        if targetRate != rate {
+            rateStart = isPreview ? rate : 1 / frameInterval
+            targetRate = rate
+            rateChangedAt = CACurrentMediaTime()
+            updateRate(at: rateChangedAt)
         }
         let description = "speed=\(settings.speed) size=\(settings.glyphSize) brightness=\(settings.brightness) clock=\(settings.showClock) sync=\(settings.syncMonitors) fps=\(Int(rate)) weather=\(weather?.kind.rawValue ?? (settings.dynamicWeather ? "waiting" : "off"))"
         if description != lastSettingsDescription {

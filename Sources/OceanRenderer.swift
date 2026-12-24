@@ -470,6 +470,10 @@ final class OceanRenderer {
     private var waveKX = SIMD8<Double>.zero
     private var waveKZ = SIMD8<Double>.zero
     private let weatherArtwork = WeatherArtwork()
+    private var cloudOpacity = 0.0
+    private var previousScene: WeatherSnapshot?
+    private var currentScene: WeatherSnapshot?
+    private var sceneMix = 1.0
     private var lastWeatherTime: Double?
     private var waveHeight = 1.0
     private var seaBrightness = 1.0
@@ -659,7 +663,7 @@ final class OceanRenderer {
                     x: x, z: z, flatY: flatY, projection: focalLength / z,
                     detail: 0.5 + 0.5 * sin(x * 9.17 + z * 5.73 + sin(z * 1.9) * 2),
                     reach: 1 / (1 + z * 0.014),
-                    horizonFade: min(1, max(0.10, (108 - z) / 46)),
+                    horizonFade: 0.06 + 0.94 * pow(min(1, max(0, (108 - z) / 78)), 1.45),
                     sine: sine, cosine: cosine
                 ))
             }
@@ -774,7 +778,19 @@ final class OceanRenderer {
         let halfWidth = hasStatus ? min(0.45, max(0.13, (clockSize * 3.6 + 8) / width)) : -1
         let solarX = lighting?.sunX ?? 0.5
         let moonX = settings.showClock && settings.clock.position == .right ? 0.17 : 0.83
-        let cover = weather?.cloudCover ?? 0
+        // Use elapsed seconds so wave speed and display refresh do not change the fade.
+        let elapsed = max(0, time - (lastWeatherTime ?? time)) / max(0.01, settings.speed)
+        let smooth = transitionWeather && lastWeatherTime != nil
+        if weather != currentScene {
+            previousScene = currentScene
+            currentScene = weather
+            sceneMix = 0
+        }
+        sceneMix = smooth ? min(1, sceneMix + elapsed / 8) : 1
+        if sceneMix == 1 { previousScene = nil }
+        let blend = smooth ? 1 - exp(-elapsed / 3) : 1
+        cloudOpacity += ((weather?.cloudCover ?? 0) - cloudOpacity) * blend
+        let cover = cloudOpacity
         let visibility = lighting?.visibility(cloudCover: cover) ?? 0
         let solarPower = (lighting?.sunOpacity ?? 0) * (0.46 + (lighting?.twilight ?? 0) * 0.90) * visibility
         let lunarPower = (lighting?.moonlight ?? 0) * visibility
@@ -793,8 +809,8 @@ final class OceanRenderer {
         let targetHeight = weather?.waveHeight ?? 1
         let targetBrightness = weather?.oceanBrightness ?? 1
         let targetWind = min(1, max(0, ((weather?.windSpeed ?? 0) - 8) / 45))
-        if transitionWeather, let previous = lastWeatherTime {
-            let fraction = min(1, max(0, abs(time - previous) * 0.7))
+        if smooth {
+            let fraction = blend
             waveHeight += (targetHeight - waveHeight) * fraction
             seaBrightness += (targetBrightness - seaBrightness) * fraction
             windMotion += (targetWind - windMotion) * fraction
@@ -868,11 +884,18 @@ final class OceanRenderer {
                                    lighting: lighting, cloudCover: cover, brightness: settings.brightness,
                                    theme: settings.theme, statusCenter: center, statusHalfWidth: halfWidth, solarX: solarX, moonX: moonX)
         }
-        if let weather {
+        func drawLayer(_ weather: WeatherSnapshot?, opacity: Double) {
+            guard let weather, opacity > 0 else { return }
+            context.saveGState()
+            defer { context.restoreGState() }
+            context.setAlpha(CGFloat(opacity))
             weatherArtwork.draw(in: context, width: width, height: height, time: time,
                                 weather: weather, brightness: settings.brightness, theme: settings.theme,
                                 statusCenter: center, statusHalfWidth: halfWidth, dynamicSky: lighting != nil)
         }
+        let mix = sceneMix * sceneMix * (3 - 2 * sceneMix)
+        drawLayer(previousScene, opacity: 1 - mix)
+        drawLayer(weather, opacity: mix)
         guard hasStatus else { return }
         drawStatus(in: context, width: width, height: height, settings: settings, weather: liveWeather,
                    date: date, baseSize: baseSize, clockSize: clockSize, center: center)

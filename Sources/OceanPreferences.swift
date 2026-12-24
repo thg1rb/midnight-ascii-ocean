@@ -457,7 +457,7 @@ final class OceanOptionsController: NSObject, NSWindowDelegate {
         timeSlider.target = self
         timeSlider.action = #selector(scrubTime)
         timeText.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
-        timeText.widthAnchor.constraint(equalToConstant: 44).isActive = true
+        timeText.widthAnchor.constraint(equalToConstant: 126).isActive = true
         nowButton.target = self
         nowButton.action = #selector(resetPreviewTime)
         let timeline = NSStackView(views: [NSTextField(labelWithString: "Sky time"), timeSlider, timeText, nowButton])
@@ -563,7 +563,7 @@ final class OceanOptionsController: NSObject, NSWindowDelegate {
 
         let performance = vertical([
             energySwitch,
-            detail("Run at 20 FPS on battery or in Low Power Mode, and 30 FPS otherwise. Live Preview runs at 15 FPS.")
+            detail("Ease from 30 to 20 FPS over five seconds on battery or in Low Power Mode. Preview runs at 15 FPS.")
         ], spacing: 10)
         sections = [appearance, weather, clock, displays, performance]
 
@@ -727,7 +727,10 @@ final class OceanOptionsController: NSObject, NSWindowDelegate {
 
     @objc private func scrubTime() {
         let minute = Int(timeSlider.doubleValue.rounded())
-        timeText.stringValue = String(format: "%02d:%02d", minute / 60, minute % 60)
+        let hour = minute / 60
+        let period = hour < 5 || hour >= 20 ? "Night" : hour < 12 ? "Morning" : hour < 17 ? "Day" : "Evening"
+        timeText.textColor = .systemOrange
+        timeText.stringValue = String(format: "Sim %02d:%02d · %@", hour, minute % 60, period)
         timeSlider.setAccessibilityValueDescription(timeText.stringValue)
         nowButton.isEnabled = true
         preview.setPreviewMinute(minute)
@@ -736,6 +739,7 @@ final class OceanOptionsController: NSObject, NSWindowDelegate {
     @objc private func resetPreviewTime() {
         let now = Calendar.autoupdatingCurrent.dateComponents([.hour, .minute], from: Date())
         timeSlider.doubleValue = Double((now.hour ?? 0) * 60 + (now.minute ?? 0))
+        timeText.textColor = .labelColor
         timeText.stringValue = "Live"
         timeSlider.setAccessibilityValueDescription("Live")
         nowButton.isEnabled = false
