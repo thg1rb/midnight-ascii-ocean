@@ -247,7 +247,9 @@ int main(int argc, const char *argv[]) {
             for (NSInteger y = 0; y < bitmap.pixelsHigh; y += 3) {
                 for (NSInteger x = 0; x < bitmap.pixelsWide; x += 3) {
                     NSColor *color = [[bitmap colorAtX:x y:y] colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
-                    if (color.redComponent > 0.80 && color.greenComponent > 0.80 && color.blueComponent > 0.80) bright++;
+                    BOOL neutral = fabs(color.blueComponent - color.redComponent) < 0.02 &&
+                                   fabs(color.greenComponent - color.redComponent) < 0.02;
+                    if (neutral && color.redComponent > 0.80) bright++;
                 }
             }
             NSLog(@"Display status: primary=%d, clock samples=%lu", screen == NSScreen.screens.firstObject, (unsigned long)bright);

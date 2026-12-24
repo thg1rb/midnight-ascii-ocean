@@ -109,7 +109,7 @@ Under **Displays → Show status**, choose **All displays** (the default), **Mai
 
 Open the **Sky** section and choose **Automatic (local time)** to follow a stylized 24-hour cycle using the Mac’s local timezone. Sunrise and sunset introduce gold ASCII sunlight and reflections, daylight brightens the ocean, and night adds a crescent moon and twinkling stars. Clouds, fog, rain, and snow from the selected atmosphere or Dynamic Weather remain visible and reduce celestial brightness. Automatic sky works offline and does not require Location Services. Fixed sky modes let you preview or keep a favorite time of day. **Classic sky** preserves the original scene.
 
-The sun crosses the sky continuously and fades near the status area. A cool silver path follows the moon at night. Sunrise and sunset cast warm highlights on individual wave crests, with less reflected light under cloud cover. The Monochrome theme keeps reflections neutral.
+The sun and moon share their colors and positions with the water renderer. Each ASCII character catches light according to the tilt of its wave and the viewing angle. Warm sunlight and cool moonlight blend with the selected ocean palette as the crests move. Cloud cover softens the highlights, and Monochrome keeps them neutral.
 
 ![Moonlight on ASCII waves](docs/images/reflection-night.png)
 
@@ -184,11 +184,11 @@ build-settings.sh               # Build the companion application
 For example, after committing the changes for the next version:
 
 ```sh
-git tag -a v1.6.0 -m "Version 1.6.0"
-git push origin v1.6.0
+git tag -a v1.6.1 -m "Version 1.6.1"
+git push origin v1.6.1
 ```
 
-The workflow uses the tag to set the version in both bundles, builds for Apple Silicon, verifies the code signatures, renders a preview, and publishes the ZIP and `SHA256SUMS.txt` with generated release notes. Tags such as `v1.6.0-rc.1` are published as prereleases.
+The workflow uses the tag to set the version in both bundles, builds for Apple Silicon, verifies the code signatures, renders a preview, and publishes the ZIP and `SHA256SUMS.txt` with generated release notes. Tags such as `v1.6.1-rc.1` are published as prereleases.
 
 To test a build without publishing a release, open the **Build and release** workflow on the Actions tab and select **Run workflow** with publishing disabled (the default). If a tagged release needs to be retried using the current workflow, enter the existing version tag and enable **Publish or verify the release**. It checks out that tag, runs the same build and verification, and publishes the release if it does not exist. If it is already published, its existing download and checksum are verified. The default build uses the standard macOS Intel runner to cross-compile the Apple Silicon bundles, avoiding the constrained arm64 runner pool. Both release executables are checked for arm64 architecture and valid code signatures; renderer tests execute natively on the build host. For native Apple Silicon testing, select `macos-26` when dispatching the workflow manually. GitHub may still delay or cancel jobs when hosted runner capacity is exhausted.
 

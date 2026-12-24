@@ -80,9 +80,34 @@ struct WeatherAndSyncTest {
         precondition(SkyMode.automatic.lighting(at: dateAt(0), calendar: calendar)?.moonOpacity == 1)
         precondition(SkyMode.classic.lighting(at: dateAt(12)) == nil)
         let night = SkyLighting.at(hour: 0)
-        precondition(night.reflection(cloudCover: 0) < 0)
-        precondition(abs(night.reflection(cloudCover: 95)) < abs(night.reflection(cloudCover: 0)))
-        precondition(SkyLighting.at(hour: 18).reflection(cloudCover: 0) > 0)
+        precondition(night.visibility(cloudCover: 95) < night.visibility(cloudCover: 0))
+        precondition(night.moonlight == 1 && night.sunOpacity == 0)
+        let dusk = SkyLighting.at(hour: 18)
+        precondition(dusk.sunOpacity > dusk.moonlight)
+        // A horizontal facet returns a distant source to the mirrored camera ray.
+        // Tilting the same facet must reduce the glint even at the identical pixel.
+        let ray = SkyLighting.direction(x: dusk.sunX, y: dusk.sunY, aspect: 1.6)
+        let view = OceanRGB(-ray.x, ray.y, -ray.z)
+        let source = OceanRenderer.IncidentLight(direction: ray, power: 1, roughness: 0.145)
+        let facing = OceanRGB(0, 1, 0)
+        let aligned = source.glint(normal: facing, view: view, facing: ray.y)
+        let tilted = OceanRGB(0.6, 0.8, 0)
+        let offAxis = source.glint(normal: tilted, view: view, facing: (view * tilted).sum())
+        precondition(aligned > 0 && aligned > offAxis)
+        precondition(source.glint(normal: facing, view: view, facing: -1) == 0)
+        precondition(source.glint(normal: -facing, view: view, facing: 1) == 0)
+        precondition(SkyLighting.direction(x: 0.5, y: SkyLighting.horizon, aspect: 2) == OceanRGB(0, 0, 1))
+        var clear = settings
+        clear.sky = .dusk
+        let alignedWater = render(time: 27, settings: clear, weather: nil, date: dateAt(18))
+        clear.sky = .dawn
+        let oppositeWater = render(time: 27, settings: clear, weather: nil, date: dateAt(6))
+        precondition(alignedWater.suffix(640 * 240 * 4) != oppositeWater.suffix(640 * 240 * 4))
+        clear.theme = .monochrome
+        let mono = [UInt8](render(time: 27, settings: clear, weather: nil, date: dateAt(6)))
+        for i in stride(from: 0, to: mono.count, by: 4) {
+            precondition(mono[i] == mono[i + 1] && mono[i] == mono[i + 2], "Monochrome must stay neutral")
+        }
         precondition(SkyLighting.at(hour: 24) == night)
         for minute in 300..<1200 {
             let x = SkyLighting.at(hour: Double(minute) / 60).sunX
@@ -103,6 +128,19 @@ struct WeatherAndSyncTest {
         let waterB = render(time: 27, settings: enabled, weather: forecast, date: dateAt(0))
         precondition(waterA.suffix(640 * 150 * 4) == waterB.suffix(640 * 150 * 4))
         precondition(waterA != waterB)
+        // Reuse a single renderer while the number of light sources and palettes change.
+        let bitmap = CGContext(data: nil, width: 480, height: 300, bitsPerComponent: 8, bytesPerRow: 480 * 4,
+                               space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+        let renderer = OceanRenderer(batteryReader: { nil })
+        for theme in OceanTheme.allCases {
+            var draft = settings
+            draft.theme = theme
+            for scene in [SkyMode.night, .dawn, .day, .dusk, .night, .classic] {
+                draft.sky = scene
+                renderer.draw(in: bitmap, bounds: CGRect(x: 0, y: 0, width: 480, height: 300),
+                              time: 10, settings: draft, date: dateAt(18))
+            }
+        }
         var skies = Set<Data>()
         for sky in [SkyMode.classic, .dawn, .day, .dusk, .night] {
             var scene = settings

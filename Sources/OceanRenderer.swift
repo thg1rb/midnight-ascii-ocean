@@ -53,7 +53,7 @@ enum OceanTheme: String, Codable, CaseIterable {
         }
     }
 
-    func shade(_ value: Double, brightness: Double = 1, lighting: SkyLighting? = nil) -> CGColor {
+    func rgb(_ value: Double, brightness: Double, lighting: SkyLighting?) -> OceanRGB {
         let stops = [0.00, 0.18, 0.36, 0.58, 0.78, 0.92, 1.00]
         let palette = self.palette
         let t = min(1, max(0, value))
@@ -61,7 +61,11 @@ enum OceanTheme: String, Codable, CaseIterable {
         let lower = upper - 1
         let mix = (t - stops[lower]) / (stops[upper] - stops[lower])
         let base = palette[lower] + (palette[upper] - palette[lower]) * mix
-        let rgb = (lighting?.waterTint(base, monochrome: self == .monochrome) ?? base) * brightness
+        return (lighting?.waterTint(base, monochrome: self == .monochrome) ?? base) * brightness
+    }
+
+    func shade(_ value: Double, brightness: Double = 1, lighting: SkyLighting? = nil) -> CGColor {
+        let rgb = rgb(value, brightness: brightness, lighting: lighting)
         return CGColor(srgbRed: min(1, rgb.x), green: min(1, rgb.y), blue: min(1, rgb.z), alpha: 1)
     }
 }
@@ -162,9 +166,27 @@ struct SkyLighting: Equatable {
 
     var moonlight: Double { moonOpacity * (1 - twilight * 0.94) }
 
-    func reflection(cloudCover: Double) -> Double {
-        let visibility = 1 - min(1, max(0, cloudCover / 100)) * 0.94
-        return (twilight - moonlight) * visibility
+    static let horizon = 0.73
+    static let focalScale = 0.80
+    static let moonY = 0.90
+
+    var sunlight: OceanRGB {
+        let ivory = OceanRGB(1.0, 0.96, 0.85)
+        return ivory + (OceanRGB(1.0, 0.72, 0.46) - ivory) * twilight
+    }
+
+    var sunOpacity: Double { max(daylight, twilight * 0.85) }
+
+    static let silver = OceanRGB(0.80, 0.90, 1.0)
+
+    /// The water and ASCII sky share a camera. Positive z points toward the horizon.
+    static func direction(x: Double, y: Double, aspect: Double) -> OceanRGB {
+        let ray = OceanRGB((x - 0.5) * aspect, y - horizon, focalScale)
+        return ray / sqrt((ray * ray).sum())
+    }
+
+    func visibility(cloudCover: Double) -> Double {
+        1 - min(1, max(0, cloudCover / 100)) * 0.94
     }
 
     func waterTint(_ rgb: OceanRGB, monochrome: Bool) -> OceanRGB {
@@ -431,7 +453,9 @@ final class OceanRenderer {
 
     private let characters = Array(" .,:;~-+=*#%@".utf16)
     private let colorCount = 48
-    private let glintCount = 12
+    private let glintCount = 24
+    private let lightLevels = 8
+    private let hueSteps = 4
     private var lastFontSize: CGFloat = 0
     private var font: CTFont?
     private var glyphs: [CGGlyph] = []
@@ -443,7 +467,6 @@ final class OceanRenderer {
     private var grid: [SampleGeometry] = []
     private var gridKey: GridKey?
     private var samplesPerColumn = 0
-    private var beamDrifts: [Double] = []
     private var waveKX = SIMD8<Double>.zero
     private var waveKZ = SIMD8<Double>.zero
     private let weatherArtwork = WeatherArtwork()
@@ -473,7 +496,6 @@ final class OceanRenderer {
     private var lastBrightness: Double = -1
     private var lastTheme: OceanTheme?
     private var lastLighting: SkyLighting?
-    private var lastReflection = -1.0
     private var statusTheme: OceanTheme = .midnight
     private let clockFormatter: DateFormatter = {
         let formatter = DateFormatter()
@@ -498,7 +520,7 @@ final class OceanRenderer {
 
     init(batteryReader: @escaping () -> BatteryStatus? = BatteryStatus.current) {
         self.batteryReader = batteryReader
-        batches = Array(repeating: GlyphBatch(), count: colorCount + glintCount)
+        batches = Array(repeating: GlyphBatch(), count: colorCount)
         for i in waves.indices {
             waveKX[i] = waves[i].kx
             waveKZ[i] = waves[i].kz
@@ -520,45 +542,103 @@ final class OceanRenderer {
         descent = CTFontGetDescent(mono)
     }
 
-    private func prepareColors(brightness: Double, theme: OceanTheme, lighting: SkyLighting?, reflection: Double) {
+    // Add radiance in linear light rather than replacing a wave's color with a darker stripe.
+    // Only the cached palette pays for sRGB conversion, never the inner sampling loop.
+    private func prepareColors(brightness: Double, theme: OceanTheme, lighting: SkyLighting?) {
         let changedLight = lastLighting?.daylight != lighting?.daylight || lastLighting?.twilight != lighting?.twilight
-        guard colors.isEmpty || lastTheme != theme || changedLight || lastReflection != reflection ||
-            abs(brightness - lastBrightness) > 0.001 else { return }
+        guard colors.isEmpty || lastTheme != theme || changedLight || abs(brightness - lastBrightness) > 0.001 else { return }
         lastLighting = lighting
-        lastReflection = reflection
         lastBrightness = brightness
         lastTheme = theme
         colors = (0..<colorCount).map {
             theme.shade(Double($0) / Double(colorCount - 1), brightness: brightness, lighting: lighting)
         }
-        guard abs(reflection) > 0.02 else { return }
-        let reflected = (0..<glintCount).map { index -> CGColor in
-            let color = colors[(index + 1) * colorCount / glintCount - 1]
-            guard let components = color.components, components.count >= 3 else { return color }
-            let shade = Double(index + 1) / Double(glintCount)
-            let base = OceanRGB(components[0], components[1], components[2])
-            let light = theme == .monochrome ? OceanRGB(repeating: 1) :
-                (reflection < 0 ? OceanRGB(0.79, 0.89, 1.0) : OceanRGB(1.0, 0.62, 0.29))
-            let highlight = light * ((0.16 + 0.95 * shade) * brightness)
-            let mixed = base + (highlight - base) * abs(reflection) * 0.76
-            return CGColor(srgbRed: min(1, mixed.x), green: min(1, mixed.y), blue: min(1, mixed.z), alpha: 1)
+        // Only twilight needs both sources. Reuse all batches between frames.
+        let simultaneous = (lighting?.sunOpacity ?? 0) > 0 && (lighting?.moonlight ?? 0) > 0
+        let banks = simultaneous ? hueSteps + 1 : 1
+        let count = lighting == nil ? colorCount : colorCount + banks * lightLevels * glintCount
+        if batches.count != count {
+            batches = Array(repeating: GlyphBatch(), count: count)
         }
-        colors.append(contentsOf: reflected)
+        guard let lighting else { return }
+        let luminance = OceanRGB(0.2126, 0.7152, 0.0722)
+        func linear(_ c: Double) -> Double {
+            c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
+        }
+        func encode(_ channel: Double) -> Double {
+            let c = min(1, max(0, channel))
+            return c <= 0.0031308 ? c * 12.92 : 1.055 * pow(c, 1 / 2.4) - 0.055
+        }
+        let water = (0..<glintCount).map { index -> OceanRGB in
+            let value = (Double(index) + 0.5) / Double(glintCount)
+            let rgb = theme.rgb(value, brightness: 1, lighting: lighting)
+            return OceanRGB(linear(rgb.x), linear(rgb.y), linear(rgb.z))
+        }
+        let solar = lighting.sunOpacity == 0 ? SkyLighting.silver : lighting.sunlight
+        let lunar = SkyLighting.silver
+        for hue in 0..<banks {
+            let source = solar + (lunar - solar) * (Double(hue) / Double(hueSteps))
+            let tint = theme == .monochrome ? OceanRGB(repeating: 1) : source
+            let radiance = OceanRGB(linear(tint.x), linear(tint.y), linear(tint.z))
+            let normalized = radiance / (radiance * luminance).sum()
+            for level in 1...lightLevels {
+                // Finer steps at low intensity keep the outer penumbra close to the theme.
+                let fraction = Double(level) / Double(lightLevels)
+                let strength = fraction * fraction
+                for (index, base) in water.enumerated() {
+                    let value = (Double(index) + 0.5) / Double(glintCount)
+                    let exposure = (base * luminance).sum() + 0.50 * value
+                    // Saturated wave crests catch more of the source. Keep the darker
+                    // troughs in the original ocean palette, even at golden hour.
+                    let tintWeight = strength * (0.26 + 0.71 * value)
+                    let mixed = base + (normalized * exposure - base) * tintWeight
+                    colors.append(CGColor(srgbRed: min(1, encode(mixed.x) * brightness),
+                                          green: min(1, encode(mixed.y) * brightness),
+                                          blue: min(1, encode(mixed.z) * brightness), alpha: 1))
+                }
+            }
+        }
+    }
+
+    struct IncidentLight {
+        let direction: OceanRGB
+        let power: Double
+        let roughness: Double
+
+        // Peak-normalized GGX-style lobe. Only facets facing both the light and viewer can glint.
+        @inline(__always)
+        func glint(normal: OceanRGB, view: OceanRGB, facing: Double) -> Double {
+            let incidence = (normal * direction).sum()
+            guard incidence > 0, facing > 0 else { return 0 }
+            let half = view + direction
+            let projected = max(0, (normal * half).sum())
+            let alignment = min(1, projected * projected / max(1e-10, (half * half).sum()))
+            let peak = roughness / (1 - alignment + roughness * alignment)
+            // A distant sea is smoother in azimuth than in elevation. Let the
+            // projected path fan out in the foreground without a hard screen-space edge.
+            let lateral = direction.x * view.z - direction.z * view.x
+            let spread = 0.023 + view.y * view.y * 0.085
+            let path = spread / (spread + lateral * lateral)
+            let grazing = 1 - min(1, facing)
+            // A ray directed below the horizon sees dark water instead of the sky.
+            let sky = min(1, max(0, (2 * normal.y * facing - view.y + 0.075) * 7))
+            let masking = min(1, incidence * 10) * min(1, facing * 10) * sky
+            return power * path * peak * (0.54 + 0.46 * peak) * masking * (0.60 + 0.40 * grazing * grazing)
+        }
     }
 
     private func prepareGrid(width: Double, height: Double, stepX: Double, stepY: Double) {
         let key = GridKey(width: width, height: height, stepX: stepX, stepY: stepY)
         guard gridKey != key else { return }
         gridKey = key
-        let horizon = height * 0.73
-        let focalLength = height * 0.80
+        let horizon = height * SkyLighting.horizon
+        let focalLength = height * SkyLighting.focalScale
         let cameraHeight = 2.32
         let columns = max(1, Int(ceil(width / stepX)))
         let flatRows = Array(stride(from: -height * 0.20,
                                     through: horizon - cameraHeight * focalLength / 108,
                                     by: stepY * 0.78))
         samplesPerColumn = flatRows.count
-        beamDrifts = Array(repeating: 0, count: samplesPerColumn)
         grid.removeAll(keepingCapacity: true)
         grid.reserveCapacity(columns * samplesPerColumn)
 
@@ -598,7 +678,8 @@ final class OceanRenderer {
     }
 
     @inline(__always)
-    private func sampleCell(_ sample: Surface, geometry: SampleGeometry, cameraHeight: Double) -> Cell {
+    private func sampleCell(_ sample: Surface, geometry: SampleGeometry, cameraHeight: Double,
+                            sun: IncidentLight?, moon: IncidentLight?) -> Cell {
         let x = geometry.x
         let z = geometry.z
         let length = sqrt(1 + sample.dx * sample.dx + sample.dz * sample.dz)
@@ -606,28 +687,58 @@ final class OceanRenderer {
         let ny = 1 / length
         let nz = -sample.dz / length
 
-        // Light just above the horizon and to the right of the viewer.
-        let diffuse = max(0, nx * 0.36 + ny * 0.37 + nz * -0.856)
+        // Preserve the original cool fill, adding directional light on sun-facing slopes.
+        let fill = max(0, nx * 0.36 + ny * 0.37 + nz * -0.856)
+        let normal = OceanRGB(nx, ny, nz)
+        var diffuse = fill
+        if let sun {
+            let direct = max(0, (sun.direction * normal).sum())
+            diffuse += (direct - fill) * min(0.40, sun.power * 0.38)
+        }
         let viewLength = sqrt(x * x + z * z + (cameraHeight - sample.height) * (cameraHeight - sample.height))
         let vx = -x / viewLength
         let vy = (cameraHeight - sample.height) / viewLength
         let vz = -z / viewLength
-        let hx = vx + 0.36
-        let hy = vy + 0.37
-        let hz = vz - 0.856
-        let halfLength = sqrt(hx * hx + hy * hy + hz * hz)
-        let specular = pow(max(0, (nx * hx + ny * hy + nz * hz) / halfLength), 15)
-        let reflection = 1 - max(0, nx * vx + ny * vy + nz * vz)
+        // Classic sky keeps its original studio light. With a sky, compute
+        // specular glints only from the visible bodies, never from a second fixed sun.
+        var accent = 0.0
+        if sun == nil && moon == nil {
+            let hx = vx + 0.36
+            let hy = vy + 0.37
+            let hz = vz - 0.856
+            let halfLength = sqrt(hx * hx + hy * hy + hz * hz)
+            accent = pow(max(0, (nx * hx + ny * hy + nz * hz) / halfLength), 15) * 0.69
+        }
+        let facing = nx * vx + ny * vy + nz * vz
+        let reflection = 1 - max(0, facing)
         let fresnel = reflection * reflection * reflection
         let crest = max(0, min(1, (sample.height + 0.15) * 1.13))
         let detail = geometry.detail
         let reach = geometry.reach
         let horizonFade = geometry.horizonFade
-        let light = 0.13 + diffuse * 0.42 + fresnel * 0.09 + crest * 0.36 + crest * crest * 0.20 + specular * 0.69
+        let ambient = 0.13 + diffuse * 0.42 + fresnel * 0.09 + crest * 0.36 + crest * crest * 0.20
+        let light = ambient + accent
         let shade = min(1, max(0, pow(light, 0.78) * (0.79 + detail * 0.20) * (0.64 + 0.36 * reach) * horizonFade))
-        let density = min(1, max(0, (shade * 1.03 + detail * 0.22) * (0.76 + reach * 0.24)))
+        var intensity = 0.0
+        var bank = 0
+        if sun != nil || moon != nil {
+            let view = OceanRGB(vx, vy, vz)
+            let warm = sun?.glint(normal: normal, view: view, facing: facing) ?? 0
+            let cool = moon?.glint(normal: normal, view: view, facing: facing) ?? 0
+            let scatter = 0.14 + 0.86 * max(crest, shade * shade)
+            intensity = min(1, (warm + cool) * horizonFade * (0.82 + 0.18 * detail) * scatter * 2.45)
+            if cool > 0 && colors.count > colorCount + lightLevels * glintCount {
+                let hue = Int(Double(hueSteps) * cool / (warm + cool) + 0.5)
+                bank = min(hueSteps, hue) * lightLevels
+            }
+        }
+        let lit = shade + (1 - shade) * intensity * 0.54
+        let density = min(1, max(0, (lit * 1.03 + detail * 0.22) * (0.76 + reach * 0.24)))
         let glyph = min(characters.count - 1, Int(density * Double(characters.count - 1)))
-        return Cell(glyph: glyph, shade: min(colorCount - 1, Int(shade * Double(colorCount - 1))))
+        let level = intensity > 0 ? min(lightLevels, Int(sqrt(intensity) * Double(lightLevels) + 0.5)) : 0
+        let tone = level == 0 ? Int(lit * Double(colorCount - 1)) :
+            colorCount + (bank + level - 1) * glintCount + min(glintCount - 1, Int(lit * Double(glintCount)))
+        return Cell(glyph: glyph, shade: tone)
     }
 
     func draw(in context: CGContext, bounds: CGRect, time: Double, settings: OceanSettings, weather: WeatherSnapshot? = nil, transitionWeather: Bool = true, date: Date = Date(),
@@ -663,8 +774,17 @@ final class OceanRenderer {
         let halfWidth = hasStatus ? min(0.45, max(0.13, (clockSize * 3.6 + 8) / width)) : -1
         let solarX = lighting?.sunX ?? 0.5
         let moonX = settings.showClock && settings.clock.position == .right ? 0.17 : 0.83
-        let reflection = lighting?.reflection(cloudCover: weather?.cloudCover ?? 0) ?? 0
-        let beamX = reflection < 0 ? moonX : solarX
+        let cover = weather?.cloudCover ?? 0
+        let visibility = lighting?.visibility(cloudCover: cover) ?? 0
+        let solarPower = (lighting?.sunOpacity ?? 0) * (0.46 + (lighting?.twilight ?? 0) * 0.90) * visibility
+        let lunarPower = (lighting?.moonlight ?? 0) * visibility
+        let aspect = width / height
+        let sun = solarPower > 0.01 ? IncidentLight(
+            direction: SkyLighting.direction(x: solarX, y: lighting?.sunY ?? 0.8, aspect: aspect),
+            power: solarPower, roughness: 0.145) : nil
+        let moon = lunarPower > 0.01 ? IncidentLight(
+            direction: SkyLighting.direction(x: moonX, y: SkyLighting.moonY, aspect: aspect),
+            power: lunarPower, roughness: 0.115) : nil
         // Use the same typography in logical display points on every monitor.
         // Only scale down when the actual view is a small preview.
         let referenceScale = max(0.28, min(1.0, min(width / 1000, height / 650)))
@@ -684,7 +804,7 @@ final class OceanRenderer {
             windMotion = targetWind
         }
         lastWeatherTime = time
-        prepareColors(brightness: settings.brightness * seaBrightness, theme: settings.theme, lighting: lighting, reflection: reflection)
+        prepareColors(brightness: settings.brightness * seaBrightness, theme: settings.theme, lighting: lighting)
         guard let font else { return }
 
         let stepX = Double(cellWidth)
@@ -716,18 +836,9 @@ final class OceanRenderer {
         }
 
         let baseline = Double((CGFloat(stepY) - ascent - descent) / 2 + descent) - stepY * 0.5
-        // All columns share the same depth samples. Compute the moving beam once per depth.
-        let lit = abs(reflection) > 0.02
-        if lit {
-            for i in beamDrifts.indices {
-                beamDrifts[i] = 0.014 * sin(grid[i].z * 0.16 + time * 0.22)
-            }
-        }
         // Near-to-far traversal resolves occlusion and builds glyph batches in one pass.
         for column in 0..<columns {
             let screenX = Double(column) * stepX
-            let offset = screenX / width - beamX
-            let inBeam = lit && abs(offset) < 0.14
             let start = column * samplesPerColumn
             for index in start..<(start + samplesPerColumn) {
                 let geometry = grid[index]
@@ -739,18 +850,9 @@ final class OceanRenderer {
                 let cellIndex = row * columns + column
                 guard !occupied[cellIndex] else { continue }
                 occupied[cellIndex] = true
-                let cell = sampleCell(sample, geometry: geometry, cameraHeight: 2.32)
+                let cell = sampleCell(sample, geometry: geometry, cameraHeight: 2.32, sun: sun, moon: moon)
                 guard cell.glyph != 0 else { continue }
-                var shade = max(1, cell.shade)
-                if inBeam && shade > colorCount / 3 {
-                    let depth = max(0, 0.73 - screenY / height)
-                    let beamWidth = (0.018 + depth * 0.12) * (reflection < 0 ? 0.76 : 1)
-                    let drift = beamDrifts[index - start]
-                    let distance = abs(offset - drift)
-                    if distance < beamWidth * (0.45 + 0.65 * geometry.detail) {
-                        shade = colorCount + shade * glintCount / colorCount
-                    }
-                }
+                let shade = max(1, cell.shade)
                 batches[shade].glyphs.append(glyphs[cell.glyph])
                 batches[shade].positions.append(CGPoint(x: screenX, y: screenY + baseline))
             }
@@ -762,7 +864,6 @@ final class OceanRenderer {
         }
 
         if let lighting {
-            let cover = weather?.cloudCover ?? 0
             weatherArtwork.drawSky(in: context, width: width, height: height, time: time,
                                    lighting: lighting, cloudCover: cover, brightness: settings.brightness,
                                    theme: settings.theme, statusCenter: center, statusHalfWidth: halfWidth, solarX: solarX, moonX: moonX)

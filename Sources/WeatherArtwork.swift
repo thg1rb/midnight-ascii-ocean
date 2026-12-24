@@ -26,7 +26,6 @@ final class WeatherArtwork {
     private struct CelestialMark {
         let dx, dy: Double
         let glyph, tone: Int
-        let ray: Bool
     }
     private var discs: [Bool: (radius: Double, spacing: Double, cells: [CelestialMark])] = [:]
 
@@ -117,10 +116,9 @@ final class WeatherArtwork {
         self.statusHalfWidth = statusHalfWidth
         let scale = min(1, max(0.32, min(width / 1000, height / 650)))
         prepare(size: 10.8 * scale)
-        let visibility = max(0.06, 1 - cloudCover / 100 * 0.92)
+        let visibility = lighting.visibility(cloudCover: cloudCover)
         let night = lighting.moonOpacity * visibility
-        let warm = lighting.twilight * max(0.28, visibility)
-        let celestialX = solarX
+        let warm = lighting.twilight * visibility
 
         if night > 0.04 {
             for star in stars {
@@ -130,70 +128,77 @@ final class WeatherArtwork {
                 add(bright > 0.83 ? 8 : 1, x * width, y * height, tone: bright > 0.70 ? 3 : (bright > 0.35 ? 2 : 1))
             }
         }
-        flushSky(in: context, theme: theme, brightness: brightness * max(0.15, night), warm: false)
+        flushSky(in: context, theme: theme, brightness: brightness * max(0.15, night))
 
         let moonOpacity = lighting.moonlight * visibility
         if moonOpacity > 0.04 {
             prepare(size: 10.8 * scale)
-            drawCelestial(width: width, height: height, x: moonX, y: 0.90,
-                          sun: false, opacity: moonOpacity, radiusScale: 0.043)
-            flushSky(in: context, theme: theme, brightness: brightness * moonOpacity, warm: false)
+            drawCelestial(width: width, height: height, x: moonX, y: SkyLighting.moonY,
+                          sun: false, radiusScale: 0.043)
+            flushSky(in: context, theme: theme, brightness: brightness * moonOpacity, source: SkyLighting.silver)
         }
         prepare(size: 10.8 * scale)
-        let solarOpacity = max(lighting.daylight, lighting.twilight * 0.85) * visibility
+        let solarOpacity = lighting.sunOpacity * visibility
         if solarOpacity > 0.04 {
-            drawCelestial(width: width, height: height, x: celestialX, y: lighting.sunY,
-                          sun: true, opacity: solarOpacity, radiusScale: 0.047)
+            drawCelestial(width: width, height: height, x: solarX, y: lighting.sunY,
+                          sun: true, radiusScale: 0.047)
         }
-        // Sparse, horizontal trails of twilight light, laid out in logical glyph cells.
+        // A low, broken veil of light links the solar disc with the far waves.
         if warm > 0.04 {
-            let columns = max(30, min(220, Int(width / (fontSize * 0.64))))
-            for row in 0..<7 {
-                let y = 0.748 + Double(row) * 0.009
+            let columns = max(30, min(240, Int(width / (fontSize * 0.64))))
+            for row in 0..<9 {
+                let y = SkyLighting.horizon + 0.010 + Double(row) * 0.010
                 for column in 0..<columns {
                     let x = (Double(column) + 0.5) / Double(columns)
-                    let distance = (x - celestialX) / 0.32
-                    let glow = exp(-distance * distance * 1.1) * (1 - Double(row) / 7)
-                    let strand = 0.5 + 0.5 * sin(x * 78 + Double(row) * 1.7 + time * 0.035)
-                    let intensity = glow * (0.42 + 0.58 * strand) * warm * statusFade(x: x, y: y)
+                    let distance = (x - solarX) * width / (height * 0.36)
+                    let glow = exp(-distance * distance) * (1 - Double(row) / 9)
+                    let strand = 0.5 + 0.5 * sin(x * 45 + Double(row) * 1.2 + time * 0.035)
+                    let intensity = glow * (0.36 + 0.64 * strand) * warm * statusFade(x: x, y: y)
                     let seed = column * 319 + row * 59
-                    if noise(seed) < intensity * 0.70 {
-                        add(intensity > 0.36 ? 5 : 2, x * width, y * height, tone: intensity > 0.5 ? 2 : 1)
+                    if noise(seed) < intensity * 0.88 {
+                        add(intensity > 0.54 ? 5 : (intensity > 0.25 ? 2 : 1), x * width, y * height,
+                            tone: intensity > 0.60 ? 2 : (intensity > 0.35 ? 1 : 0))
                     }
                 }
             }
         }
-        flushSky(in: context, theme: theme, brightness: brightness * max(0.18, max(solarOpacity, warm)), warm: true)
+        flushSky(in: context, theme: theme, brightness: brightness * max(solarOpacity, warm), source: lighting.sunlight)
     }
 
     private func drawCelestial(width: Double, height: Double, x: Double, y: Double,
-                               sun: Bool, opacity: Double, radiusScale: Double) {
+                               sun: Bool, radiusScale: Double) {
         let radius = min(height * radiusScale, width * radiusScale)
-        let spacing = max(2.6, fontSize * 0.70)
-        let cx = x * width
-        let cy = y * height
+        let spacing = max(2.3, fontSize * 0.65)
+        let cx = x * width - fontSize * 0.30
+        let cy = y * height - fontSize * 0.32
         if discs[sun]?.radius != radius || discs[sun]?.spacing != spacing {
             var cells: [CelestialMark] = []
-            let extent = radius * (sun ? 1.22 : 1)
+            let extent = spacing * ceil(radius * (sun ? 3.3 : 2.2) / spacing)
             for dy in stride(from: -extent, through: extent, by: spacing) {
                 for dx in stride(from: -extent, through: extent, by: spacing) {
                     let distance = hypot(dx, dy) / max(1, radius)
-                    if sun && distance <= 1 {
-                        let band = sin(dy / spacing * 0.9 + dx / spacing * 0.23) > 0.12
-                        cells.append(CelestialMark(dx: dx, dy: dy, glyph: distance > 0.84 ? 2 : (band ? 7 : 6),
-                                                   tone: distance > 0.80 ? 2 : (band ? 4 : 3), ray: false))
-                    } else if sun && distance < 1.22 && abs(sin(atan2(dy, dx) * 7)) < 0.21 {
-                        cells.append(CelestialMark(dx: dx, dy: dy, glyph: 1, tone: 1, ray: true))
-                    } else if !sun && distance <= 1 && hypot(dx - radius * 0.48, dy) > radius * 0.91 {
+                    if distance > 1 {
+                        let halo = exp(-(distance - 1) * (sun ? 1.8 : 3.2))
+                        let seed = Int((dx + extent) / spacing) * 31 + Int((dy + extent) / spacing) * 151
+                        if noise(seed) < halo * 0.74 {
+                            cells.append(CelestialMark(dx: dx, dy: dy, glyph: halo > 0.75 ? 2 : 1,
+                                                       tone: halo > 0.60 ? 1 : 0))
+                        }
+                    } else if sun {
+                        let edge = distance > 0.84
+                        let band = sin(dy / spacing * 1.15 + dx / spacing * 0.19) > 0
+                        cells.append(CelestialMark(dx: dx, dy: dy, glyph: edge ? 2 : (band ? 7 : 6),
+                                                   tone: edge ? 2 : (distance > 0.70 ? 3 : 4)))
+                    } else if hypot(dx - radius * 0.48, dy) > radius * 0.91 {
                         let edge = distance > 0.82
-                        cells.append(CelestialMark(dx: dx, dy: dy, glyph: edge ? 2 : 7, tone: edge ? 2 : 4, ray: false))
+                        cells.append(CelestialMark(dx: dx, dy: dy, glyph: edge ? 2 : 7, tone: edge ? 2 : 4))
                     }
                 }
             }
             discs[sun] = (radius, spacing, cells)
         }
         guard let disc = discs[sun] else { return }
-        for cell in disc.cells where !cell.ray || opacity > 0.45 {
+        for cell in disc.cells {
             let px = cx + cell.dx, py = cy + cell.dy
             let fade = statusFade(x: px / width, y: py / height)
             guard fade > 0.05 else { continue }
@@ -201,14 +206,14 @@ final class WeatherArtwork {
         }
     }
 
-    private func flushSky(in context: CGContext, theme: OceanTheme, brightness: Double, warm: Bool) {
+    private func flushSky(in context: CGContext, theme: OceanTheme, brightness: Double, source: OceanRGB? = nil) {
         guard let font else { return }
-        let warmPalette: [OceanRGB] = [OceanRGB(0.12, 0.045, 0.030), OceanRGB(0.40, 0.15, 0.07),
-            OceanRGB(0.68, 0.31, 0.12), OceanRGB(0.91, 0.55, 0.24), OceanRGB(1, 0.83, 0.47)]
         for i in marks.indices where !marks[i].isEmpty {
             let color: CGColor
-            if warm && theme != .monochrome {
-                let rgb = warmPalette[i] * brightness
+            if let source, theme != .monochrome {
+                let level = [0.15, 0.33, 0.59, 0.84, 1.0][i]
+                let tint = source + (OceanRGB(repeating: 1) - source) * (i == 4 ? 0.45 : 0)
+                let rgb = tint * (level * brightness)
                 color = CGColor(srgbRed: min(1, rgb.x), green: min(1, rgb.y), blue: min(1, rgb.z), alpha: 1)
             } else {
                 color = theme.shade([0.18, 0.37, 0.55, 0.76, 0.96][i], brightness: brightness)
