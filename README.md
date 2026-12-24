@@ -81,7 +81,7 @@ The release is signed ad hoc and is not notarized by Apple. The release includes
 
 ## Customize
 
-Choose **Options** beside Midnight ASCII Ocean in System Settings, or launch **Midnight ASCII Ocean Settings** from Applications. The five sections group appearance, sky and weather, clock and battery, connected displays, and power preferences. The live preview uses the same animated renderer as the screen saver at 15 FPS; any edits appear immediately. Use **Pause** to hold the wave motion while adjusting options, **Done** to save, or **Cancel** to discard your edits.
+Choose **Options** beside Midnight ASCII Ocean in System Settings, or launch **Midnight ASCII Ocean Settings** from Applications. The five sections group appearance, sky and weather, clock and battery, connected displays, and power preferences. The live preview uses the same animated renderer as the screen saver at 15 FPS; any edits appear immediately. Use **Pause** to hold the waves and clock while adjusting options, **Done** to save, or **Cancel** to discard your edits.
 
 ### Color themes
 
@@ -97,9 +97,21 @@ Choose **Options** beside Midnight ASCII Ocean in System Settings, or launch **M
 
 Choose Classic Midnight, Calm Night, Rainy Ocean, Aurora, Moonlight, or Deep Ocean to apply a coordinated palette, motion, character density, brightness, and fixed atmosphere. Presets switch to an offline scene while preserving your selected weather city and existing clock, battery, display, and energy settings. You can re-enable Dynamic Weather in the Sky section, or customize any individual option.
 
+### Preview any time of day
+
+Drag **Sky time** below Live Preview to try 00:00–23:59, even with a fixed sky selected. The draft clock follows the slider. **Now** clears the time override and returns to the configured sky. The simulated time stays out of saved settings, system time, and weather requests. While paused, moving the slider redraws just the selected instant. Covering or minimizing the window stops the animation timer until the preview becomes visible again.
+
+### Displays
+
+Under **Displays → Show status**, choose **All displays** (the default), **Main display only**, or a named screen. The clock, date, battery, and weather text move together. Waves and atmospheric effects continue on every screen. The selected display is remembered by its display UUID. If it is disconnected, the main screen takes over until it returns. The Settings preview always shows the status layout.
+
 ### Dynamic Sky
 
 Open the **Sky** section and choose **Automatic (local time)** to follow a stylized 24-hour cycle using the Mac’s local timezone. Sunrise and sunset introduce gold ASCII sunlight and reflections, daylight brightens the ocean, and night adds a crescent moon and twinkling stars. Clouds, fog, rain, and snow from the selected atmosphere or Dynamic Weather remain visible and reduce celestial brightness. Automatic sky works offline and does not require Location Services. Fixed sky modes let you preview or keep a favorite time of day. **Classic sky** preserves the original scene.
+
+The sun crosses the sky continuously and fades near the status area. A cool silver path follows the moon at night. Sunrise and sunset cast warm highlights on individual wave crests, with less reflected light under cloud cover. The Monochrome theme keeps reflections neutral.
+
+![Moonlight on ASCII waves](docs/images/reflection-night.png)
 
 | Sunrise | Daylight |
 | --- | --- |
@@ -126,6 +138,7 @@ Open **Clock** to select Terminal (monospace), Minimal (light system type), or C
 | Dynamic Sky | Follow local time, or choose a fixed sky scene. |
 | Show clock | Toggle the clock, time format, seconds, date, position, style, color, and size. |
 | Show battery status | Toggle the battery gauge, percentage, and charging state. |
+| Show status | Choose all displays, the main display, or a specific connected display. |
 | Synchronize wave motion across displays | Keep the ocean and weather animation on the same monotonic clock when displays have different sizes or start at different times. |
 | Reduce frame rate on battery or in Low Power Mode | Use 20 FPS on battery or in Low Power Mode, and 30 FPS on external power. |
 | Dynamic Weather | Choose a city and enable or disable weather-driven ASCII graphics. |
@@ -171,11 +184,11 @@ build-settings.sh               # Build the companion application
 For example, after committing the changes for the next version:
 
 ```sh
-git tag -a v1.5.0 -m "Version 1.5.0"
-git push origin v1.5.0
+git tag -a v1.6.0 -m "Version 1.6.0"
+git push origin v1.6.0
 ```
 
-The workflow uses the tag to set the version in both bundles, builds for Apple Silicon, verifies the code signatures, renders a preview, and publishes the ZIP and `SHA256SUMS.txt` with generated release notes. Tags such as `v1.5.0-rc.1` are published as prereleases.
+The workflow uses the tag to set the version in both bundles, builds for Apple Silicon, verifies the code signatures, renders a preview, and publishes the ZIP and `SHA256SUMS.txt` with generated release notes. Tags such as `v1.6.0-rc.1` are published as prereleases.
 
 To test a build without publishing a release, open the **Build and release** workflow on the Actions tab and select **Run workflow** with publishing disabled (the default). If a tagged release needs to be retried using the current workflow, enter the existing version tag and enable **Publish or verify the release**. It checks out that tag, runs the same build and verification, and publishes the release if it does not exist. If it is already published, its existing download and checksum are verified. The default build uses the standard macOS Intel runner to cross-compile the Apple Silicon bundles, avoiding the constrained arm64 runner pool. Both release executables are checked for arm64 architecture and valid code signatures; renderer tests execute natively on the build host. For native Apple Silicon testing, select `macos-26` when dispatching the workflow manually. GitHub may still delay or cancel jobs when hosted runner capacity is exhausted.
 
@@ -216,6 +229,25 @@ Run `build/weather-sync-test --live` to additionally test city lookup and the li
 xcrun clang -fobjc-arc -O2 -framework AppKit -framework ScreenSaver \
   Tests/BundleSmokeTest.m -o build/bundle-test
 build/bundle-test "$PWD/build/Midnight ASCII Ocean.saver" "$PWD/build"
+```
+
+### Preview and performance checks
+
+Run the preview lifecycle test in a macOS desktop session. It drives AppKit visibility notifications and checks that the preview stops, resumes and supports time scrubbing while paused.
+
+```sh
+xcrun swiftc -O Sources/{Weather,WeatherArtwork,OceanRenderer,OceanPreferences}.swift Tests/PreviewLifecycleTest.swift \
+  -framework AppKit -framework ScreenSaver -framework CoreText -framework IOKit -o build/preview-test
+build/preview-test
+```
+
+For a repeatable offscreen comparison, run the benchmark with one or two connected displays. It samples the display dimensions and backing scales, warms up for 30 frames, and reports mean and p95 render time for 150 more frames at a target of 30 FPS. This measures CPU-side rendering and excludes window compositing.
+
+```sh
+xcrun swiftc -O Sources/{Weather,WeatherArtwork,OceanRenderer}.swift Tests/RendererBenchmark.swift \
+  -framework AppKit -framework CoreText -framework IOKit -o build/renderer-benchmark
+/usr/bin/time -l build/renderer-benchmark 1
+/usr/bin/time -l build/renderer-benchmark 2
 ```
 
 ## Uninstall

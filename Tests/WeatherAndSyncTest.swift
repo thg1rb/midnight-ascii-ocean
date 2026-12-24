@@ -10,7 +10,15 @@ struct WeatherAndSyncTest {
         precondition(!migrated.dynamicWeather && migrated.syncMonitors && migrated.energySaver)
         precondition(migrated.theme == .midnight && migrated.atmosphere == .classic)
         precondition(migrated.sky == .classic && migrated.clock == ClockCustomization())
+        precondition(migrated.statusDisplay == "all")
         var enabled = migrated
+        enabled.statusDisplay = "external"
+        precondition(enabled.showsStatus(on: "external", connected: ["main", "external"]))
+        precondition(!enabled.showsStatus(on: "main", connected: ["main", "external"]))
+        precondition(enabled.showsStatus(on: "main", connected: ["main"]))
+        precondition(!enabled.showsStatus(on: "second", connected: ["main", "second"]))
+        precondition(OceanSettings(statusDisplay: "primary").showsStatus(on: "second", connected: ["second", "main"]))
+        precondition(migrated.showsStatus(on: "second", connected: ["main", "second"]))
         enabled.dynamicWeather = true
         precondition(!enabled.validated().dynamicWeather)
         enabled.weatherLocation = WeatherLocation(name: "Test city", latitude: 13.75, longitude: 100.5)
@@ -71,6 +79,30 @@ struct WeatherAndSyncTest {
         precondition(SkyMode.automatic.lighting(at: dateAt(18), calendar: calendar)?.title == "Sunset")
         precondition(SkyMode.automatic.lighting(at: dateAt(0), calendar: calendar)?.moonOpacity == 1)
         precondition(SkyMode.classic.lighting(at: dateAt(12)) == nil)
+        let night = SkyLighting.at(hour: 0)
+        precondition(night.reflection(cloudCover: 0) < 0)
+        precondition(abs(night.reflection(cloudCover: 95)) < abs(night.reflection(cloudCover: 0)))
+        precondition(SkyLighting.at(hour: 18).reflection(cloudCover: 0) > 0)
+        precondition(SkyLighting.at(hour: 24) == night)
+        for minute in 300..<1200 {
+            let x = SkyLighting.at(hour: Double(minute) / 60).sunX
+            let next = SkyLighting.at(hour: Double(minute + 1) / 60).sunX
+            precondition(next >= x && next - x < 0.001)
+        }
+        var sceneWithClock = enabled
+        sceneWithClock.clock.position = .center
+        let hidden = render(time: 27, settings: sceneWithClock, weather: nil, date: dateAt(0), showStatus: false)
+        var bare = sceneWithClock
+        bare.showClock = false
+        bare.showBattery = false
+        precondition(hidden == render(time: 27, settings: bare, weather: nil, date: dateAt(0)))
+        precondition(hidden != render(time: 27, settings: sceneWithClock, weather: nil, date: dateAt(0)))
+        // Suppression must keep the same water, even with a right-aligned clock and a live forecast.
+        let forecast = WeatherSnapshot(temperature: 17, windSpeed: 6, cloudCover: 8, precipitation: 0, code: 0, isDay: false)
+        let waterA = render(time: 27, settings: enabled, weather: forecast, date: dateAt(0), showStatus: false)
+        let waterB = render(time: 27, settings: enabled, weather: forecast, date: dateAt(0))
+        precondition(waterA.suffix(640 * 150 * 4) == waterB.suffix(640 * 150 * 4))
+        precondition(waterA != waterB)
         var skies = Set<Data>()
         for sky in [SkyMode.classic, .dawn, .day, .dusk, .night] {
             var scene = settings
@@ -91,21 +123,21 @@ struct WeatherAndSyncTest {
         precondition(clockRender != render(time: 27, settings: custom, weather: nil, date: dateAt(12)))
         custom.clock.size = 99
         precondition(custom.validated().clock.size == ClockCustomization.sizeRange.upperBound)
-        print("PASS: settings migration, weather classification, deterministic synchronized animation, themes, presets, dynamic sky, and clock customization")
+        print("PASS: settings migration, weather classification, deterministic synchronized animation, themes, presets, dynamic sky, reflections, display routing, and clock customization")
 
         if CommandLine.arguments.contains("--live") {
             try liveWeatherCheck()
         }
     }
 
-    private static func render(time: Double, settings: OceanSettings, weather: WeatherSnapshot?, date: Date = Date(timeIntervalSince1970: 0)) -> Data {
+    private static func render(time: Double, settings: OceanSettings, weather: WeatherSnapshot?, date: Date = Date(timeIntervalSince1970: 0), showStatus: Bool = true) -> Data {
         let width = 640
         let height = 400
         let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
                                 bytesPerRow: width * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
                                 bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
         OceanRenderer(batteryReader: { nil }).draw(in: context, bounds: CGRect(x: 0, y: 0, width: width, height: height),
-                                                    time: time, settings: settings, weather: weather, date: date)
+                                                    time: time, settings: settings, weather: weather, date: date, showStatus: showStatus)
         return Data(bytes: context.data!, count: width * height * 4)
     }
 

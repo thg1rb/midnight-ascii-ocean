@@ -8,6 +8,7 @@ final class MidnightASCIIOceanView: ScreenSaverView {
     private let renderer = OceanRenderer()
     private var settings = OceanPreferences.load()
     private var weather: WeatherSnapshot?
+    private var showStatus = true
     private var frameInterval: CFTimeInterval = 1.0 / 30.0
     private var lastDrawTime: CFTimeInterval = 0
     private var phase = 7.2
@@ -110,6 +111,11 @@ final class MidnightASCIIOceanView: ScreenSaverView {
 
     private func refreshSettings(force: Bool = false) {
         settings = OceanPreferences.load(force: force)
+        if !isPreview, settings.statusDisplay != "all", let screen = window?.screen {
+            showStatus = settings.showsStatus(on: screen.oceanID, connected: NSScreen.screens.map(\.oceanID))
+        } else {
+            showStatus = true
+        }
         weather = WeatherService.shared.snapshot(enabled: settings.dynamicWeather, location: settings.weatherLocation)
         let batteryPower = BatteryStatus.current()?.state == .onBattery
         let reduce = settings.energySaver && (batteryPower || ProcessInfo.processInfo.isLowPowerModeEnabled)
@@ -128,7 +134,7 @@ final class MidnightASCIIOceanView: ScreenSaverView {
 
     override func draw(_ dirtyRect: NSRect) {
         guard let context = NSGraphicsContext.current?.cgContext else { return }
-        renderer.draw(in: context, bounds: bounds, time: phase, settings: settings, weather: weather)
+        renderer.draw(in: context, bounds: bounds, time: phase, settings: settings, weather: weather, showStatus: showStatus)
     }
 
     override var hasConfigureSheet: Bool { true }

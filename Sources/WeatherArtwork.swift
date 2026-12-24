@@ -12,6 +12,24 @@ final class WeatherArtwork {
     private var statusCenter = 0.5
     private var statusHalfWidth = 0.13
 
+    private struct Star {
+        let x, y, threshold, luminosity, phase: Double
+    }
+    private lazy var stars: [Star] = (0..<180).map { i in
+        Star(x: 0.025 + noise(i * 13 + 71) * 0.95, y: 0.765 + noise(i * 17 + 12) * 0.215,
+             threshold: noise(i * 29 + 17), luminosity: noise(i * 39), phase: Double(i) * 1.61)
+    }
+    private lazy var clearStars: [Star] = (0..<130).map { i in
+        Star(x: noise(i * 13 + 71), y: 0.78 + noise(i * 17 + 12) * 0.20,
+             threshold: noise(i * 29 + 17), luminosity: noise(i * 39), phase: Double(i))
+    }
+    private struct CelestialMark {
+        let dx, dy: Double
+        let glyph, tone: Int
+        let ray: Bool
+    }
+    private var discs: [Bool: (radius: Double, spacing: Double, cells: [CelestialMark])] = [:]
+
     private func noise(_ seed: Int) -> Double {
         var value = UInt64(truncatingIfNeeded: seed) &+ 0x9e3779b97f4a7c15
         value = (value ^ (value >> 30)) &* 0xbf58476d1ce4e5b9
@@ -94,7 +112,7 @@ final class WeatherArtwork {
     /// ASCII celestial light is independent of the weather overlay and retains a black sky.
     func drawSky(in context: CGContext, width: Double, height: Double, time: Double,
                  lighting: SkyLighting, cloudCover: Double, brightness: Double, theme: OceanTheme,
-                 statusCenter: Double, statusHalfWidth: Double, solarX: Double) {
+                 statusCenter: Double, statusHalfWidth: Double, solarX: Double, moonX: Double) {
         self.statusCenter = statusCenter
         self.statusHalfWidth = statusHalfWidth
         let scale = min(1, max(0.32, min(width / 1000, height / 650)))
@@ -105,22 +123,18 @@ final class WeatherArtwork {
         let celestialX = solarX
 
         if night > 0.04 {
-            for i in 0..<180 {
-                let x = 0.025 + noise(i * 13 + 71) * 0.95
-                let y = 0.765 + noise(i * 17 + 12) * 0.215
-                let twinkle = 0.66 + 0.34 * sin(time * 0.17 + Double(i) * 1.61)
-                let opacity = night * statusFade(x: x, y: y)
-                guard noise(i * 29 + 17) < opacity * 0.78 else { continue }
-                let bright = noise(i * 39) * twinkle
+            for star in stars {
+                let x = star.x, y = star.y
+                guard star.threshold < night * statusFade(x: x, y: y) * 0.78 else { continue }
+                let bright = star.luminosity * (0.66 + 0.34 * sin(time * 0.17 + star.phase))
                 add(bright > 0.83 ? 8 : 1, x * width, y * height, tone: bright > 0.70 ? 3 : (bright > 0.35 ? 2 : 1))
             }
         }
         flushSky(in: context, theme: theme, brightness: brightness * max(0.15, night), warm: false)
 
-        let moonOpacity = night * (1 - lighting.twilight * 0.94)
+        let moonOpacity = lighting.moonlight * visibility
         if moonOpacity > 0.04 {
             prepare(size: 10.8 * scale)
-            let moonX = statusCenter > 0.65 ? 0.17 : 0.83
             drawCelestial(width: width, height: height, x: moonX, y: 0.90,
                           sun: false, opacity: moonOpacity, radiusScale: 0.043)
             flushSky(in: context, theme: theme, brightness: brightness * moonOpacity, warm: false)
@@ -158,24 +172,32 @@ final class WeatherArtwork {
         let spacing = max(2.6, fontSize * 0.70)
         let cx = x * width
         let cy = y * height
-        let extent = radius * (sun ? 1.22 : 1)
-        for dy in stride(from: -extent, through: extent, by: spacing) {
-            for dx in stride(from: -extent, through: extent, by: spacing) {
-                let distance = hypot(dx, dy) / max(1, radius)
-                let pointX = (cx + dx) / width, pointY = (cy + dy) / height
-                guard statusFade(x: pointX, y: pointY) > 0.3 else { continue }
-                if sun {
-                    if distance <= 1 {
-                        let band = 0.5 + 0.5 * sin(dy / spacing * 0.9 + dx / spacing * 0.23)
-                        let tone = distance > 0.80 ? 2 : (band > 0.56 ? 4 : 3)
-                        add(distance > 0.84 ? 2 : (band > 0.56 ? 7 : 6), cx + dx, cy + dy, tone: tone)
-                    } else if distance < 1.22 && opacity > 0.45 && abs(sin(atan2(dy, dx) * 7)) < 0.21 {
-                        add(1, cx + dx, cy + dy, tone: 1)
+        if discs[sun]?.radius != radius || discs[sun]?.spacing != spacing {
+            var cells: [CelestialMark] = []
+            let extent = radius * (sun ? 1.22 : 1)
+            for dy in stride(from: -extent, through: extent, by: spacing) {
+                for dx in stride(from: -extent, through: extent, by: spacing) {
+                    let distance = hypot(dx, dy) / max(1, radius)
+                    if sun && distance <= 1 {
+                        let band = sin(dy / spacing * 0.9 + dx / spacing * 0.23) > 0.12
+                        cells.append(CelestialMark(dx: dx, dy: dy, glyph: distance > 0.84 ? 2 : (band ? 7 : 6),
+                                                   tone: distance > 0.80 ? 2 : (band ? 4 : 3), ray: false))
+                    } else if sun && distance < 1.22 && abs(sin(atan2(dy, dx) * 7)) < 0.21 {
+                        cells.append(CelestialMark(dx: dx, dy: dy, glyph: 1, tone: 1, ray: true))
+                    } else if !sun && distance <= 1 && hypot(dx - radius * 0.48, dy) > radius * 0.91 {
+                        let edge = distance > 0.82
+                        cells.append(CelestialMark(dx: dx, dy: dy, glyph: edge ? 2 : 7, tone: edge ? 2 : 4, ray: false))
                     }
-                } else if distance <= 1 && hypot(dx - radius * 0.48, dy) > radius * 0.91 {
-                    add(distance > 0.82 ? 2 : 7, cx + dx, cy + dy, tone: distance > 0.82 ? 2 : 4)
                 }
             }
+            discs[sun] = (radius, spacing, cells)
+        }
+        guard let disc = discs[sun] else { return }
+        for cell in disc.cells where !cell.ray || opacity > 0.45 {
+            let px = cx + cell.dx, py = cy + cell.dy
+            let fade = statusFade(x: px / width, y: py / height)
+            guard fade > 0.05 else { continue }
+            add(cell.glyph, px, py, tone: Int((Double(cell.tone) * fade).rounded()))
         }
     }
 
@@ -199,13 +221,11 @@ final class WeatherArtwork {
     private func drawClear(width: Double, height: Double, time: Double, isDay: Bool) {
         // A quiet upper sky, with a small crescent and sparse points outside the clock.
         if !isDay {
-            for i in 0..<130 {
-                let x = noise(i * 13 + 71)
-                let y = 0.78 + noise(i * 17 + 12) * 0.20
-                guard noise(i * 29 + 17) < statusFade(x: x, y: y) else { continue }
-                let twinkle = 0.5 + 0.5 * sin(time * 0.17 + Double(i))
-                add(noise(i * 11) > 0.94 ? 8 : 1, x * width, y * height,
-                    tone: twinkle > 0.85 ? 3 : 1 + Int(noise(i * 39) * 1.99))
+            for star in clearStars {
+                guard star.threshold < statusFade(x: star.x, y: star.y) else { continue }
+                let twinkle = 0.5 + 0.5 * sin(time * 0.17 + star.phase)
+                add(noise(Int(star.phase) * 11) > 0.94 ? 8 : 1, star.x * width, star.y * height,
+                    tone: twinkle > 0.85 ? 3 : 1 + Int(star.luminosity * 1.99))
             }
         }
         let radius = min(height * 0.044, width * 0.040)

@@ -31,7 +31,7 @@ static NSData *SnapshotOcean(NSView *view) {
 
 static void CollectControls(NSView *view, NSMutableArray<NSSlider *> *sliders,
                             NSMutableDictionary<NSString *, NSButton *> *buttons) {
-    if ([view isKindOfClass:NSSlider.class]) [sliders addObject:(NSSlider *)view];
+    if ([view isKindOfClass:NSSlider.class] && ![view.identifier isEqualToString:@"sky-preview-time"]) [sliders addObject:(NSSlider *)view];
     if ([view isKindOfClass:NSButton.class]) buttons[((NSButton *)view).title] = (NSButton *)view;
     for (NSView *child in view.subviews) CollectControls(child, sliders, buttons);
 }
@@ -123,6 +123,26 @@ int main(int argc, const char *argv[]) {
         NSPopUpButton *sky = FindPopUp(sheet.contentView, @"Dynamic Sky");
         NSPopUpButton *clockPosition = FindPopUp(sheet.contentView, @"Clock position");
         if (!preset || !theme || !livePreview || !sky || !clockPosition || !buttons[@"Show seconds"] || !buttons[@"Show date"]) return 18;
+        NSPopUpButton *display = FindPopUp(sheet.contentView, @"Status display");
+        NSSlider *timeline = (NSSlider *)FindView(sheet.contentView, @"sky-preview-time");
+        if (!timeline || !buttons[@"Now"] || !display || display.numberOfItems < NSScreen.screens.count + 2) return 26;
+        NSInteger originalDisplay = display.indexOfSelectedItem;
+        [display selectItemAtIndex:1];
+        [NSApp sendAction:display.action to:display.target from:display];
+        [(NSButton *)buttons[@"Pause"] performClick:nil];
+        timeline.doubleValue = 360;
+        [NSApp sendAction:timeline.action to:timeline.target from:timeline];
+        Pump(0.1);
+        NSData *morning = Snapshot(livePreview);
+        Pump(0.18);
+        if (![morning isEqualToData:Snapshot(livePreview)]) return 27;
+        timeline.doubleValue = 1080;
+        [NSApp sendAction:timeline.action to:timeline.target from:timeline];
+        Pump(0.12);
+        if ([morning isEqualToData:Snapshot(livePreview)] || ![buttons[@"Now"] isEnabled]) return 28;
+        [(NSButton *)buttons[@"Now"] performClick:nil];
+        if ([buttons[@"Now"] isEnabled]) return 29;
+        [(NSButton *)buttons[@"Pause"] performClick:nil];
         NSInteger originalSky = sky.indexOfSelectedItem;
         NSInteger originalPosition = clockPosition.indexOfSelectedItem;
         [sky selectItemAtIndex:4];
@@ -141,11 +161,18 @@ int main(int argc, const char *argv[]) {
         Pump(0.08);
         if (clockPosition.isHiddenOrHasHiddenAncestor) return 25;
         [Snapshot(sheet.contentView) writeToFile:[output stringByAppendingPathComponent:@"settings-clock.png"] atomically:YES];
+        sections.selectedSegment = 3;
+        [NSApp sendAction:sections.action to:sections.target from:sections];
+        if (display.isHiddenOrHasHiddenAncestor) return 32;
+        [Snapshot(sheet.contentView) writeToFile:[output stringByAppendingPathComponent:@"settings-displays.png"] atomically:YES];
         sections.selectedSegment = 0;
         [NSApp sendAction:sections.action to:sections.target from:sections];
         NSData *previewFirst = Snapshot(livePreview);
         Pump(0.3);
-        if (!previewFirst || [previewFirst isEqualToData:Snapshot(livePreview)]) return 19;
+        BOOL visible = (sheet.occlusionState & NSWindowOcclusionStateVisible) != 0;
+        BOOL moved = ![previewFirst isEqualToData:Snapshot(livePreview)];
+        NSLog(@"Live Preview visible=%d, moving=%d", visible, moved);
+        if (!previewFirst || moved != visible) return 19;
         // Change a preset and inspect the draft before cancellation. No preferences are saved.
         NSInteger rainIndex = [preset indexOfItemWithTitle:@"Rainy Ocean"];
         if (rainIndex < 0) return 20;
@@ -172,6 +199,9 @@ int main(int argc, const char *argv[]) {
         sky = FindPopUp(sheet.contentView, @"Dynamic Sky");
         clockPosition = FindPopUp(sheet.contentView, @"Clock position");
         if (sky.indexOfSelectedItem != originalSky || clockPosition.indexOfSelectedItem != originalPosition) return 22;
+        display = FindPopUp(sheet.contentView, @"Status display");
+        if (display.indexOfSelectedItem != originalDisplay || [buttons[@"Now"] isEnabled]) return 30;
+        [display selectItemAtIndex:1];
         NSArray *originalValues = [sliders valueForKey:@"doubleValue"];
         NSInteger originalSeconds = [buttons[@"Show seconds"] state];
         NSInteger originalDate = [buttons[@"Show date"] state];
@@ -197,6 +227,34 @@ int main(int argc, const char *argv[]) {
         [(NSButton *)buttons[@"Done"] performClick:nil];
         Pump(0.2);
 
+        // In the saved fixture the clock is white, aligned right, with a plain upper sky.
+        // Check actual host-window routing without relying on the private Swift state.
+        BOOL routed = YES;
+        for (NSScreen *screen in NSScreen.screens) {
+            NSWindow *probe = [[NSWindow alloc] initWithContentRect:screen.frame styleMask:NSWindowStyleMaskBorderless
+                                                          backing:NSBackingStoreBuffered defer:NO];
+            ScreenSaverView *candidate = [[principal alloc] initWithFrame:NSMakeRect(0, 0, screen.frame.size.width, screen.frame.size.height) isPreview:NO];
+            probe.contentView = candidate;
+            [probe orderFront:nil];
+            [candidate startAnimation];
+            Pump(0.12);
+            NSRect bounds = candidate.bounds;
+            NSRect skyArea = NSMakeRect(bounds.size.width * 0.56, bounds.size.height * 0.83,
+                                         bounds.size.width * 0.43, bounds.size.height * 0.14);
+            NSBitmapImageRep *bitmap = [candidate bitmapImageRepForCachingDisplayInRect:skyArea];
+            [candidate cacheDisplayInRect:skyArea toBitmapImageRep:bitmap];
+            NSUInteger bright = 0;
+            for (NSInteger y = 0; y < bitmap.pixelsHigh; y += 3) {
+                for (NSInteger x = 0; x < bitmap.pixelsWide; x += 3) {
+                    NSColor *color = [[bitmap colorAtX:x y:y] colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+                    if (color.redComponent > 0.80 && color.greenComponent > 0.80 && color.blueComponent > 0.80) bright++;
+                }
+            }
+            NSLog(@"Display status: primary=%d, clock samples=%lu", screen == NSScreen.screens.firstObject, (unsigned long)bright);
+            routed &= ((bright > 5) == (screen == NSScreen.screens.firstObject));
+            [candidate stopAnimation];
+            [probe orderOut:nil];
+        }
         NSWindow *reopened = saver.configureSheet;
         [host beginSheet:reopened completionHandler:nil];
         Pump(0.15);
@@ -213,6 +271,8 @@ int main(int argc, const char *argv[]) {
             FindPopUp(reopened.contentView, @"Clock color").indexOfSelectedItem != 1 ||
             [(NSButton *)buttons[@"Show seconds"] state] != NSControlStateValueOff ||
             [(NSButton *)buttons[@"Show date"] state] != NSControlStateValueOn) return 17;
+        if (FindPopUp(reopened.contentView, @"Status display").indexOfSelectedItem != 1) return 31;
+        [FindPopUp(reopened.contentView, @"Status display") selectItemAtIndex:originalDisplay];
         for (NSSlider *slider in sliders) if (fabs(slider.doubleValue - slider.maxValue) > 0.001) return 9;
         for (NSUInteger i = 0; i < sliders.count; i++) {
             [(NSSlider *)sliders[i] setDoubleValue:[originalValues[i] doubleValue]];
@@ -230,6 +290,7 @@ int main(int argc, const char *argv[]) {
         [(NSButton *)buttons[@"Done"] performClick:nil];
         Pump(0.15);
 
+        if (!routed) return 33;
         [host orderOut:nil];
         ScreenSaverView *preview = [[principal alloc] initWithFrame:NSMakeRect(0, 0, 320, 200) isPreview:YES];
         NSWindow *previewHost = [[NSWindow alloc] initWithContentRect:preview.frame

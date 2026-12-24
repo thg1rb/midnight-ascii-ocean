@@ -1,6 +1,16 @@
 import AppKit
 import ScreenSaver
 
+extension NSScreen {
+    var oceanID: String {
+        guard let number = deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber,
+              let uuid = CGDisplayCreateUUIDFromDisplayID(number.uint32Value)?.takeRetainedValue() else {
+            return localizedName
+        }
+        return CFUUIDCreateString(nil, uuid) as String
+    }
+}
+
 enum OceanPreferences {
     static let identifier = "com.bowornrat.midnight-ascii-ocean"
     static let settingsAppIdentifier = "com.bowornrat.midnight-ascii-ocean.settings"
@@ -106,12 +116,15 @@ enum OceanPreferences {
 }
 
 /// Renders the live scene from draft preferences, independently of any active screen saver.
-private final class OceanPreviewView: NSView {
+final class OceanPreviewView: NSView {
     private let renderer = OceanRenderer()
     private let weatherService = WeatherService(persistCache: false)
     private var settings = OceanSettings.standard
     private var weather: WeatherSnapshot?
     private var timer: Timer?
+    private var active = false
+    private var simulatedMinute: Int?
+    private var frozenDate: Date?
     private var lastTick = 0.0
     private var lastWeatherCheck = 0.0
     private var phase = 7.2
@@ -133,15 +146,36 @@ private final class OceanPreviewView: NSView {
     required init?(coder: NSCoder) { nil }
 
     func update(_ settings: OceanSettings) {
+        let changed = self.settings.dynamicWeather != settings.dynamicWeather || self.settings.weatherLocation != settings.weatherLocation
         self.settings = settings
-        refreshWeather()
+        if changed { weather = nil }
+        if changed && timer != nil {
+            refreshWeather()
+        } else {
+            updateStatus()
+        }
         needsDisplay = true
     }
 
     func start() {
+        active = true
+        reconcileTimer()
+    }
+
+    @objc private func reconcileTimer() {
+        let visible = window?.occlusionState.contains(.visible) == true && !isHiddenOrHasHiddenAncestor
+        guard active && visible && !paused else {
+            // AppKit may still request a backing-store snapshot while covered.
+            if frozenDate == nil { frozenDate = Date() }
+            timer?.invalidate()
+            timer = nil
+            return
+        }
         guard timer == nil else { return }
+        frozenDate = nil
         lastTick = ProcessInfo.processInfo.systemUptime
-        lastWeatherCheck = 0
+        lastWeatherCheck = lastTick
+        refreshWeather()
         let timer = Timer(timeInterval: 1.0 / 15.0, repeats: true) { [weak self] _ in
             self?.tick()
         }
@@ -151,36 +185,57 @@ private final class OceanPreviewView: NSView {
     }
 
     func stop() {
-        timer?.invalidate()
-        timer = nil
+        active = false
+        reconcileTimer()
         _ = weatherService.snapshot(enabled: false, location: nil)
         weather = nil
     }
 
     func togglePause() {
         paused.toggle()
-        lastTick = ProcessInfo.processInfo.systemUptime
-        start()
+        frozenDate = paused ? Date() : nil
+        reconcileTimer()
         updateStatus()
+    }
+
+    func setPreviewMinute(_ minute: Int?) {
+        simulatedMinute = minute
+        updateStatus()
+        needsDisplay = true
+    }
+
+    private var draftLight: SkyLighting? {
+        simulatedMinute.map { SkyLighting.at(hour: Double($0) / 60) }
     }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if window == nil { stop() }
+        NotificationCenter.default.removeObserver(self, name: NSWindow.didChangeOcclusionStateNotification, object: nil)
+        guard let window else { stop(); return }
+        NotificationCenter.default.addObserver(self, selector: #selector(reconcileTimer),
+            name: NSWindow.didChangeOcclusionStateNotification, object: window)
+        reconcileTimer()
+    }
+
+    override func viewDidHide() {
+        super.viewDidHide()
+        reconcileTimer()
+    }
+
+    override func viewDidUnhide() {
+        super.viewDidUnhide()
+        reconcileTimer()
     }
 
     private func tick() {
-        guard window != nil, !isHiddenOrHasHiddenAncestor else { return }
         let now = ProcessInfo.processInfo.systemUptime
-        if !paused {
-            phase += min(0.1, max(0, now - lastTick)) * settings.speed
-        }
+        phase += min(0.1, max(0, now - lastTick)) * settings.speed
         lastTick = now
         if now - lastWeatherCheck >= 1 {
             refreshWeather()
             lastWeatherCheck = now
         }
-        if !paused { needsDisplay = true }
+        needsDisplay = true
     }
 
     private func refreshWeather() {
@@ -205,7 +260,7 @@ private final class OceanPreviewView: NSView {
         } else {
             status = "\(settings.theme.title) · \(settings.atmosphere.title)"
         }
-        let sky = settings.sky.lighting(at: Date()).map { " · \($0.title)" } ?? ""
+        let sky = (draftLight ?? settings.sky.lighting(at: frozenDate ?? Date())).map { " · \($0.title)" } ?? ""
         let text = paused ? "Paused — \(status)\(sky)" : status + sky
         if text != lastStatus {
             lastStatus = text
@@ -215,7 +270,12 @@ private final class OceanPreviewView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         guard let context = NSGraphicsContext.current?.cgContext else { return }
-        renderer.draw(in: context, bounds: bounds, time: phase, settings: settings, weather: weather, transitionWeather: false)
+        let now = frozenDate ?? Date()
+        let date = simulatedMinute.flatMap {
+            Calendar.autoupdatingCurrent.date(bySettingHour: $0 / 60, minute: $0 % 60, second: 0, of: now)
+        } ?? now
+        renderer.draw(in: context, bounds: bounds, time: phase, settings: settings, weather: weather,
+                      transitionWeather: false, date: date, previewLighting: draftLight)
     }
 
     deinit { timer?.invalidate() }
@@ -226,6 +286,10 @@ final class OceanOptionsController: NSObject, NSWindowDelegate {
     var didSave: ((OceanSettings) -> Void)?
     private let standalone: Bool
     private let preview = OceanPreviewView(frame: .zero)
+    private let timeSlider = NSSlider(value: 0, minValue: 0, maxValue: 1439, target: nil, action: nil)
+    private let timeText = NSTextField(labelWithString: "00:00")
+    private let nowButton = NSButton(title: "Now", target: nil, action: nil)
+    private let displayPopup = NSPopUpButton()
     private let previewStatus = NSTextField(labelWithString: "")
     private let pauseButton = NSButton(title: "Pause", target: nil, action: nil)
 
@@ -292,6 +356,8 @@ final class OceanOptionsController: NSObject, NSWindowDelegate {
     }
 
     func reload() {
+        if preview.paused { togglePreview() }
+        resetPreviewTime()
         setControls(OceanPreferences.load(force: true))
         preview.start()
     }
@@ -383,9 +449,23 @@ final class OceanOptionsController: NSObject, NSWindowDelegate {
         previewStatus.textColor = .secondaryLabelColor
         previewStatus.lineBreakMode = .byTruncatingTail
         preview.statusChanged = { [weak self] in self?.previewStatus.stringValue = $0 }
+        timeSlider.identifier = NSUserInterfaceItemIdentifier("sky-preview-time")
+        timeSlider.setAccessibilityLabel("Preview time")
+        timeSlider.toolTip = "Preview a local time without changing your saved sky or weather."
+        timeSlider.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        timeSlider.isContinuous = true
+        timeSlider.target = self
+        timeSlider.action = #selector(scrubTime)
+        timeText.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+        timeText.widthAnchor.constraint(equalToConstant: 44).isActive = true
+        nowButton.target = self
+        nowButton.action = #selector(resetPreviewTime)
+        let timeline = NSStackView(views: [NSTextField(labelWithString: "Sky time"), timeSlider, timeText, nowButton])
+        timeline.alignment = .centerY
+        timeSlider.setContentHuggingPriority(.defaultLow, for: .horizontal)
         let previewColumn = vertical([
-            previewHeader, preview, previewStatus,
-            detail("Changes are previewed immediately. Select Done to save them.")
+            previewHeader, preview, timeline, previewStatus,
+            detail("Sky time affects only this preview. Now returns to your selected sky.")
         ], spacing: 11)
         previewColumn.widthAnchor.constraint(equalToConstant: 425).isActive = true
 
@@ -469,8 +549,15 @@ final class OceanOptionsController: NSObject, NSWindowDelegate {
             detail("The date, battery, and weather details share the clock's alignment.")
         ], spacing: 10)
 
+        NotificationCenter.default.addObserver(self, selector: #selector(screensChanged),
+            name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        displayPopup.setAccessibilityLabel("Status display")
+        displayPopup.target = self
+        displayPopup.action = #selector(controlChanged)
         let displays = vertical([
-            syncSwitch,
+            labeledRow("Show status", displayPopup),
+            detail("Choose where the clock, date, battery and weather appear. Other displays show only the scene. If the chosen display is disconnected, status moves to the main display."),
+            separator(), syncSwitch,
             detail("Use a shared animation phase so waves move together on connected displays, while each display keeps its own size.")
         ], spacing: 10)
 
@@ -543,6 +630,7 @@ final class OceanOptionsController: NSObject, NSWindowDelegate {
             showBattery: batterySwitch.state == .on,
             dynamicWeather: weatherSwitch.state == .on,
             weatherLocation: selectedLocation,
+            statusDisplay: displayPopup.selectedItem?.representedObject as? String ?? "all",
             syncMonitors: syncSwitch.state == .on,
             energySaver: energySwitch.state == .on,
             theme: OceanTheme.allCases[themePopup.indexOfSelectedItem],
@@ -552,6 +640,28 @@ final class OceanOptionsController: NSObject, NSWindowDelegate {
                                       size: clockSize.doubleValue, position: ClockPosition.allCases[clockPosition.indexOfSelectedItem],
                                       style: ClockStyle.allCases[clockStyle.indexOfSelectedItem], color: ClockColor.allCases[clockColor.indexOfSelectedItem])
         )
+    }
+
+    @objc private func screensChanged() {
+        populateDisplays(selection: displayPopup.selectedItem?.representedObject as? String ?? "all")
+    }
+
+    private func populateDisplays(selection: String) {
+        displayPopup.removeAllItems()
+        func addDisplay(_ name: String, _ id: String) {
+            displayPopup.menu?.addItem(withTitle: name, action: nil, keyEquivalent: "").representedObject = id
+        }
+        addDisplay("All displays", "all")
+        addDisplay("Main display only", "primary")
+        for (index, screen) in NSScreen.screens.enumerated() {
+            addDisplay("\(index + 1) · \(screen.localizedName)", screen.oceanID)
+        }
+        if let item = displayPopup.itemArray.first(where: { $0.representedObject as? String == selection }) {
+            displayPopup.select(item)
+        } else {
+            addDisplay("Disconnected display", selection)
+            displayPopup.selectItem(at: displayPopup.numberOfItems - 1)
+        }
     }
 
     private func setControls(_ settings: OceanSettings) {
@@ -570,6 +680,7 @@ final class OceanOptionsController: NSObject, NSWindowDelegate {
         clockSwitch.state = settings.showClock ? .on : .off
         clockFormat.selectItem(at: settings.useTwelveHourClock ? 1 : 0)
         batterySwitch.state = settings.showBattery ? .on : .off
+        populateDisplays(selection: settings.statusDisplay)
         syncSwitch.state = settings.syncMonitors ? .on : .off
         energySwitch.state = settings.energySaver ? .on : .off
         weatherSwitch.state = settings.dynamicWeather ? .on : .off
@@ -612,6 +723,23 @@ final class OceanOptionsController: NSObject, NSWindowDelegate {
         guard OceanPreset.allCases.indices.contains(index) else { return }
         let settings = OceanPreset.allCases[index].applying(to: readControls())
         setControls(settings)
+    }
+
+    @objc private func scrubTime() {
+        let minute = Int(timeSlider.doubleValue.rounded())
+        timeText.stringValue = String(format: "%02d:%02d", minute / 60, minute % 60)
+        timeSlider.setAccessibilityValueDescription(timeText.stringValue)
+        nowButton.isEnabled = true
+        preview.setPreviewMinute(minute)
+    }
+
+    @objc private func resetPreviewTime() {
+        let now = Calendar.autoupdatingCurrent.dateComponents([.hour, .minute], from: Date())
+        timeSlider.doubleValue = Double((now.hour ?? 0) * 60 + (now.minute ?? 0))
+        timeText.stringValue = "Live"
+        timeSlider.setAccessibilityValueDescription("Live")
+        nowButton.isEnabled = false
+        preview.setPreviewMinute(nil)
     }
 
     @objc private func togglePreview() {
@@ -670,6 +798,7 @@ final class OceanOptionsController: NSObject, NSWindowDelegate {
     }
 
     @objc private func resetDefaults() {
+        resetPreviewTime()
         setControls(.standard)
     }
 
