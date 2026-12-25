@@ -47,6 +47,11 @@ struct PreviewLifecycleTest {
     let sunrise = sample()
     precondition(
       sunrise != paused && sunrise == sample(), "Draft time updates a paused preview once")
+    preview.setPreviewWeather(.storm)
+    let storm = sample()
+    precondition(storm != sunrise && storm == sample())
+    preview.setPreviewWeather(nil)
+    precondition(sample() == sunrise, "Returning to settings should preserve the simulated time")
     preview.setPreviewMinute(nil)
     precondition(sample() == paused)
     preview.togglePause()

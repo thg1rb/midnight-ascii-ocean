@@ -198,6 +198,14 @@ final class OceanPreviewView: NSView {
         updateStatus()
     }
 
+    private var simulatedWeather: OceanAtmosphere?
+
+    func setPreviewWeather(_ scene: OceanAtmosphere?) {
+        simulatedWeather = scene
+        if timer != nil { refreshWeather() } else { updateStatus() }
+        needsDisplay = true
+    }
+
     func setPreviewMinute(_ minute: Int?) {
         simulatedMinute = minute
         updateStatus()
@@ -239,7 +247,7 @@ final class OceanPreviewView: NSView {
     }
 
     private func refreshWeather() {
-        let next = weatherService.snapshot(enabled: settings.dynamicWeather, location: settings.weatherLocation)
+        let next = weatherService.snapshot(enabled: simulatedWeather == nil && settings.dynamicWeather, location: settings.weatherLocation)
         if next != weather {
             weather = next
             needsDisplay = true
@@ -249,7 +257,9 @@ final class OceanPreviewView: NSView {
 
     private func updateStatus() {
         let status: String
-        if settings.dynamicWeather {
+        if let simulatedWeather {
+            status = "Simulation · " + simulatedWeather.title
+        } else if settings.dynamicWeather {
             if settings.weatherLocation == nil {
                 status = "Choose a city to preview live weather."
             } else if let weather {
@@ -274,7 +284,12 @@ final class OceanPreviewView: NSView {
         let date = simulatedMinute.flatMap {
             Calendar.autoupdatingCurrent.date(bySettingHour: $0 / 60, minute: $0 % 60, second: 0, of: now)
         } ?? now
-        renderer.draw(in: context, bounds: bounds, time: phase, settings: settings, weather: weather,
+        var draft = settings
+        if let simulatedWeather {
+            draft.dynamicWeather = false
+            draft.atmosphere = simulatedWeather
+        }
+        renderer.draw(in: context, bounds: bounds, time: phase, settings: draft, weather: simulatedWeather == nil ? weather : nil,
                       transitionWeather: false, date: date, previewLighting: draftLight)
     }
 
@@ -287,6 +302,7 @@ final class OceanOptionsController: NSObject, NSWindowDelegate {
     private let standalone: Bool
     private let preview = OceanPreviewView(frame: .zero)
     private let timeSlider = NSSlider(value: 0, minValue: 0, maxValue: 1439, target: nil, action: nil)
+    private let weatherDraft = NSPopUpButton(frame: .zero, pullsDown: false)
     private let timeText = NSTextField(labelWithString: "00:00")
     private let nowButton = NSButton(title: "Now", target: nil, action: nil)
     private let displayPopup = NSPopUpButton()
@@ -357,6 +373,8 @@ final class OceanOptionsController: NSObject, NSWindowDelegate {
 
     func reload() {
         if preview.paused { togglePreview() }
+        weatherDraft.selectItem(at: 0)
+        preview.setPreviewWeather(nil)
         resetPreviewTime()
         setControls(OceanPreferences.load(force: true))
         preview.start()
@@ -463,9 +481,14 @@ final class OceanOptionsController: NSObject, NSWindowDelegate {
         let timeline = NSStackView(views: [NSTextField(labelWithString: "Sky time"), timeSlider, timeText, nowButton])
         timeline.alignment = .centerY
         timeSlider.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        weatherDraft.addItems(withTitles: ["Use settings"] + OceanAtmosphere.allCases.map(\.title))
+        weatherDraft.setAccessibilityLabel("Preview weather")
+        weatherDraft.target = self
+        weatherDraft.action = #selector(simulateWeather)
+        let conditions = NSStackView(views: [NSTextField(labelWithString: "Preview weather"), weatherDraft])
         let previewColumn = vertical([
             previewHeader, preview, timeline, previewStatus,
-            detail("Sky time affects only this preview. Now returns to your selected sky.")
+            conditions
         ], spacing: 11)
         previewColumn.widthAnchor.constraint(equalToConstant: 425).isActive = true
 
@@ -801,7 +824,14 @@ final class OceanOptionsController: NSObject, NSWindowDelegate {
         NSWorkspace.shared.open(URL(string: "https://open-meteo.com/")!)
     }
 
+    @objc private func simulateWeather() {
+        let index = weatherDraft.indexOfSelectedItem
+        preview.setPreviewWeather(index > 0 ? OceanAtmosphere.allCases[index - 1] : nil)
+    }
+
     @objc private func resetDefaults() {
+        weatherDraft.selectItem(at: 0)
+        simulateWeather()
         resetPreviewTime()
         setControls(.standard)
     }

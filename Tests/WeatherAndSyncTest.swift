@@ -4,6 +4,12 @@ import CoreGraphics
 @main
 struct WeatherAndSyncTest {
     static func main() throws {
+        for x in [0.17, 0.83] {
+            precondition(WeatherArtwork.moonTransmission(x: x, time: 0, cover: 0) == 1)
+            let dim = WeatherArtwork.moonTransmission(x: x, time: 0, cover: 80)
+            let shifted = WeatherArtwork.moonTransmission(x: x, time: 13, cover: 80)
+            precondition(dim > 0 && dim < 1 && abs(shifted - dim) > 0.05)
+        }
         let legacy = Data(#"{"speed":0.8,"glyphSize":1.2,"brightness":0.9,"showClock":true,"useTwelveHourClock":true,"showBattery":true}"#.utf8)
         let migrated = try JSONDecoder().decode(OceanSettings.self, from: legacy)
         precondition(migrated.showClock && migrated.useTwelveHourClock && migrated.showBattery)

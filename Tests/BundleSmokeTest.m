@@ -140,6 +140,17 @@ int main(int argc, const char *argv[]) {
         [NSApp sendAction:timeline.action to:timeline.target from:timeline];
         Pump(0.12);
         if ([morning isEqualToData:Snapshot(livePreview)] || ![buttons[@"Now"] isEnabled]) return 28;
+        NSPopUpButton *draft = FindPopUp(sheet.contentView, @"Preview weather");
+        if (!draft || draft.indexOfSelectedItem != 0) return 40;
+        NSData *configured = Snapshot(livePreview);
+        [draft selectItemWithTitle:@"Thunderstorm"];
+        [NSApp sendAction:draft.action to:draft.target from:draft];
+        Pump(0.1);
+        if ([configured isEqualToData:Snapshot(livePreview)]) return 41;
+        [draft selectItemAtIndex:0];
+        [NSApp sendAction:draft.action to:draft.target from:draft];
+        Pump(0.1);
+        if (![configured isEqualToData:Snapshot(livePreview)]) return 42;
         [(NSButton *)buttons[@"Now"] performClick:nil];
         if ([buttons[@"Now"] isEnabled]) return 29;
         [(NSButton *)buttons[@"Pause"] performClick:nil];

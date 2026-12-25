@@ -671,17 +671,6 @@ final class OceanRenderer {
     }
 
     @inline(__always)
-    private func surface(_ geometry: SampleGeometry, phaseSine: SIMD8<Double>,
-                         phaseCosine: SIMD8<Double>, amplitude: Double) -> Surface {
-        // sin(a+b) and cos(a+b) reuse the spatial terms across every animation frame.
-        let sine = geometry.sine * phaseCosine + geometry.cosine * phaseSine
-        let cosine = geometry.cosine * phaseCosine - geometry.sine * phaseSine
-        return Surface(height: sine.sum() * amplitude,
-                       dx: (cosine * waveKX).sum() * amplitude,
-                       dz: (cosine * waveKZ).sum() * amplitude)
-    }
-
-    @inline(__always)
     private func sampleCell(_ sample: Surface, geometry: SampleGeometry, cameraHeight: Double,
                             sun: IncidentLight?, moon: IncidentLight?) -> Cell {
         let x = geometry.x
@@ -793,7 +782,7 @@ final class OceanRenderer {
         let cover = cloudOpacity
         let visibility = lighting?.visibility(cloudCover: cover) ?? 0
         let solarPower = (lighting?.sunOpacity ?? 0) * (0.46 + (lighting?.twilight ?? 0) * 0.90) * visibility
-        let lunarPower = (lighting?.moonlight ?? 0) * visibility
+        let lunarPower = (lighting?.moonlight ?? 0) * visibility * WeatherArtwork.moonTransmission(x: moonX, time: time, cover: cover)
         let aspect = width / height
         let sun = solarPower > 0.01 ? IncidentLight(
             direction: SkyLighting.direction(x: solarX, y: lighting?.sunY ?? 0.8, aspect: aspect),
@@ -858,14 +847,18 @@ final class OceanRenderer {
             let start = column * samplesPerColumn
             for index in start..<(start + samplesPerColumn) {
                 let geometry = grid[index]
-                let sample = surface(geometry, phaseSine: phaseSine, phaseCosine: phaseCosine,
-                                     amplitude: waveHeight)
-                let screenY = geometry.flatY + sample.height * geometry.projection
+                // Only compute normals for the nearest visible sample in each cell.
+                let sine = geometry.sine * phaseCosine + geometry.cosine * phaseSine
+                let elevation = sine.sum() * waveHeight
+                let screenY = geometry.flatY + elevation * geometry.projection
                 let row = Int(floor(screenY / stepY))
                 guard row >= 0, row < rows else { continue }
                 let cellIndex = row * columns + column
                 guard !occupied[cellIndex] else { continue }
                 occupied[cellIndex] = true
+                let cosine = geometry.cosine * phaseCosine - geometry.sine * phaseSine
+                let sample = Surface(height: elevation, dx: (cosine * waveKX).sum() * waveHeight,
+                                     dz: (cosine * waveKZ).sum() * waveHeight)
                 let cell = sampleCell(sample, geometry: geometry, cameraHeight: 2.32, sun: sun, moon: moon)
                 guard cell.glyph != 0 else { continue }
                 let shade = max(1, cell.shade)
@@ -884,18 +877,29 @@ final class OceanRenderer {
                                    lighting: lighting, cloudCover: cover, brightness: settings.brightness,
                                    theme: settings.theme, statusCenter: center, statusHalfWidth: halfWidth, solarX: solarX, moonX: moonX)
         }
-        func drawLayer(_ weather: WeatherSnapshot?, opacity: Double) {
+        let mix = sceneMix * sceneMix * (3 - 2 * sceneMix)
+        let oldDensity = previousScene?.kind.cloudDensity ?? 0
+        let density = oldDensity + ((weather?.kind.cloudDensity ?? 0) - oldDensity) * mix
+        func drawLayer(_ weather: WeatherSnapshot?, opacity: Double, cloudsOnly: Bool = false) {
             guard let weather, opacity > 0 else { return }
             context.saveGState()
             defer { context.restoreGState() }
             context.setAlpha(CGFloat(opacity))
             weatherArtwork.draw(in: context, width: width, height: height, time: time,
                                 weather: weather, brightness: settings.brightness, theme: settings.theme,
+                                cloudDensity: cloudsOnly ? density : nil,
                                 statusCenter: center, statusHalfWidth: halfWidth, dynamicSky: lighting != nil)
         }
-        let mix = sceneMix * sceneMix * (3 - 2 * sceneMix)
-        drawLayer(previousScene, opacity: 1 - mix)
-        drawLayer(weather, opacity: mix)
+        if density > 0 { drawLayer(weather ?? previousScene, opacity: 1, cloudsOnly: true) }
+        if let old = previousScene, let next = weather, old.kind == next.kind, old.isDay == next.isDay {
+            let wind = old.windSpeed + (next.windSpeed - old.windSpeed) * mix
+            let rain = old.precipitation + (next.precipitation - old.precipitation) * mix
+            drawLayer(WeatherSnapshot(temperature: next.temperature, windSpeed: wind, cloudCover: cover,
+                                      precipitation: rain, code: next.code, isDay: next.isDay), opacity: 1)
+        } else {
+            drawLayer(previousScene, opacity: 1 - mix)
+            drawLayer(weather, opacity: mix)
+        }
         guard hasStatus else { return }
         drawStatus(in: context, width: width, height: height, settings: settings, weather: liveWeather,
                    date: date, baseSize: baseSize, clockSize: clockSize, center: center)

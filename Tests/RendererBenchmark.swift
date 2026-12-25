@@ -23,14 +23,18 @@ import QuartzCore
     settings.showClock = true
     settings.clock.date = true
     let instant = Date(timeIntervalSince1970: 1_777_788_000)
+    let transition = CommandLine.arguments.contains("--transition")
+    let frames = transition ? 320 : 180
     var times = [Double]()
     let start = CACurrentMediaTime()
-    for frame in 0..<180 {
+    for frame in 0..<frames {
       let before = CACurrentMediaTime()
       autoreleasepool {
         for (renderer, ctx, bounds) in views {
+          let scene: OceanAtmosphere = frame < 60 ? .cloudy : .rain
           renderer.draw(
-            in: ctx, bounds: bounds, time: Double(frame) / 30, settings: settings, date: instant)
+            in: ctx, bounds: bounds, time: Double(frame) / 30, settings: settings,
+            weather: transition ? scene.snapshot : nil, date: instant)
         }
       }
       if frame >= 30 { times.append((CACurrentMediaTime() - before) * 1000) }

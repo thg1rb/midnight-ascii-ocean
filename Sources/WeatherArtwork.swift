@@ -1,6 +1,18 @@
 import AppKit
 import CoreText
 
+extension WeatherKind {
+    var cloudDensity: Double {
+        switch self {
+        case .cloudy: return 0.75
+        case .storm: return 1
+        case .rain: return 0.85
+        case .snow: return 0.62
+        default: return 0
+        }
+    }
+}
+
 /// Sparse, deterministic ASCII layers. Every display samples the same normalized scene.
 final class WeatherArtwork {
     private let alphabet = Array(" .,:~-=+*/\\|".utf16)
@@ -64,32 +76,32 @@ final class WeatherArtwork {
 
     func draw(in context: CGContext, width: Double, height: Double, time: Double,
               weather: WeatherSnapshot, brightness: Double, theme: OceanTheme,
-              statusCenter: Double = 0.5, statusHalfWidth: Double = 0.13,
+              cloudDensity: Double? = nil, statusCenter: Double = 0.5, statusHalfWidth: Double = 0.13,
               dynamicSky: Bool = false) {
         self.statusCenter = statusCenter
         self.statusHalfWidth = statusHalfWidth
         let scale = min(1, max(0.32, min(width / 1000, height / 650)))
         prepare(size: 10.8 * scale)
 
-        switch weather.kind {
-        case .clear:
-            if !dynamicSky { drawClear(width: width, height: height, time: time, isDay: weather.isDay) }
-        case .cloudy:
-            drawClouds(width: width, height: height, time: time, density: 0.75)
-        case .fog:
-            drawMist(width: width, height: height, time: time)
-        case .rain, .storm:
-            let storm = weather.kind == .storm
-            drawClouds(width: width, height: height, time: time, density: storm ? 1 : 0.85)
-            drawPrecipitation(width: width, height: height, time: time, snow: false,
-                              density: min(1, 0.42 + weather.precipitation * 0.11),
-                              wind: weather.windSpeed)
-        case .snow:
-            drawClouds(width: width, height: height, time: time, density: 0.62)
-            drawPrecipitation(width: width, height: height, time: time, snow: true,
-                              density: 0.68, wind: weather.windSpeed)
-        }
+        if let cloudDensity {
+            drawClouds(width: width, height: height, time: time, density: cloudDensity)
+        } else {
+            switch weather.kind {
+            case .clear:
+                if !dynamicSky { drawClear(width: width, height: height, time: time, isDay: weather.isDay) }
+            case .cloudy: break
+            case .fog:
+                drawMist(width: width, height: height, time: time)
+            case .rain, .storm:
+                drawPrecipitation(width: width, height: height, time: time, snow: false,
+                                  density: min(1, 0.42 + weather.precipitation * 0.11),
+                                  wind: weather.windSpeed)
+            case .snow:
+                drawPrecipitation(width: width, height: height, time: time, snow: true,
+                                  density: 0.68, wind: weather.windSpeed)
+            }
 
+        }
         guard let font else { return }
         let palette: [(Double, Double, Double)] = [
             (0.045, 0.13, 0.20), (0.075, 0.25, 0.37), (0.14, 0.40, 0.49),
@@ -130,7 +142,7 @@ final class WeatherArtwork {
         }
         flushSky(in: context, theme: theme, brightness: brightness * max(0.15, night))
 
-        let moonOpacity = lighting.moonlight * visibility
+        let moonOpacity = lighting.moonlight * visibility * Self.moonTransmission(x: moonX, time: time, cover: cloudCover)
         if moonOpacity > 0.04 {
             prepare(size: 10.8 * scale)
             drawCelestial(width: width, height: height, x: moonX, y: SkyLighting.moonY,
@@ -253,26 +265,50 @@ final class WeatherArtwork {
         }
     }
 
-    private func drawClouds(width: Double, height: Double, time: Double, density: Double) {
-        let columns = max(32, min(235, Int(width / (fontSize * 0.64))))
-        let rows = max(14, Int(height * 0.24 / (fontSize * 0.74)))
-        let drift = 0.021 * sin(time * 0.045)
-        let lobes: [(Double, Double, Double, Double)] = [
+    private static let lobes: [(Double, Double, Double, Double)] = [
             (0.07, 0.912, 0.13, 0.033), (0.15, 0.947, 0.085, 0.035),
             (0.23, 0.928, 0.12, 0.041), (0.32, 0.891, 0.10, 0.025),
             (0.76, 0.909, 0.10, 0.026), (0.84, 0.944, 0.10, 0.037),
             (0.94, 0.915, 0.15, 0.038), (1.02, 0.878, 0.09, 0.024)
         ]
+
+    private static func profile(x: Double, time: Double) -> SIMD8<Double> {
+        let drift = 0.072 * sin(time * 0.12)
+        var result = SIMD8<Double>.zero
+        for (i, lobe) in lobes.enumerated() {
+            let dx = (x - lobe.0 - drift) / lobe.2
+            result[i] = exp(-1.6 * dx * dx)
+        }
+        return result
+    }
+
+    private static func verticalProfile(y: Double) -> SIMD8<Double> {
+        var result = SIMD8<Double>.zero
+        for (i, lobe) in lobes.enumerated() {
+            let dy = (y - lobe.1) / lobe.3
+            result[i] = exp(-1.6 * dy * dy)
+        }
+        return result
+    }
+
+    static func moonTransmission(x: Double, time: Double, cover: Double) -> Double {
+        let mass = (profile(x: x, time: time) * verticalProfile(y: SkyLighting.moonY)).sum()
+        return 1 - min(1, cover / 80) * min(0.88, mass * 0.82)
+    }
+
+    private func drawClouds(width: Double, height: Double, time: Double, density: Double) {
+        let columns = max(32, min(235, Int(width / (fontSize * 0.64))))
+        let rows = max(14, Int(height * 0.24 / (fontSize * 0.74)))
+        // The Gaussian is separable. Reuse each horizontal profile across all rows.
+        let profiles = (0..<columns).map { column in
+            Self.profile(x: Double(column) / Double(columns), time: time)
+        }
         for row in 0..<rows {
             let y = 0.758 + 0.24 * Double(row) / Double(rows)
+            let vertical = Self.verticalProfile(y: y)
             for column in 0..<columns {
                 let x = Double(column) / Double(columns)
-                var mass = 0.0
-                for (cx, cy, sx, sy) in lobes {
-                    let dx = (x - cx - drift) / sx
-                    let dy = (y - cy) / sy
-                    mass += exp(-1.6 * (dx * dx + dy * dy))
-                }
+                let mass = (profiles[column] * vertical).sum()
                 let seed = column * 313 + row * 127 + 81
                 let texture = 0.84 + 0.14 * sin(x * 91 + y * 73)
                     + 0.16 * sin(x * 48 - y * 164) + 0.16 * noise(seed)
@@ -317,6 +353,26 @@ final class WeatherArtwork {
             let rate = fallRate * (0.65 + depth * 0.9)
             let y = wrap(noise(i * 31 + 27) - time * rate)
             let x = wrap(noise(i * 47 + 9) + time * drift * rate / fallRate * 0.35)
+            // Trace a sparse subset back to the instant it crossed the water.
+            if !snow && i % 11 == 0 {
+                let surface = 0.06 + noise(i * 53 + 37) * 0.60
+                let age = (surface - y) / rate
+                if age >= 0 {
+                    if age < 1.25 {
+                        let depthScale = 1 - surface / SkyLighting.horizon
+                        let radius = fontSize * (0.45 + depthScale * 3.2) * sqrt(age)
+                        let impact = wrap(x - age * drift * rate / fallRate * 0.35) * width
+                        for k in 0..<10 {
+                            let angle = Double(k) * .pi / 5
+                            guard noise(i * 71 + k) > age / 1.25 else { continue }
+                            add(k % 5 == 0 ? 2 : 4, impact + radius * cos(angle),
+                                surface * height + radius * (0.1 + depthScale * 0.31) * sin(angle),
+                                tone: age < 0.32 ? 2 : (age < 0.75 ? 1 : 0))
+                        }
+                    }
+                    continue
+                }
+            }
             guard noise(i * 19 + 8) < statusFade(x: x, y: y) else { continue }
             let mark = snow ? (depth > 0.73 ? 8 : (depth > 0.35 ? 2 : 1)) : (depth > 0.35 ? 10 : 1)
             add(mark, x * width, y * height, tone: depth > 0.9 ? 3 : (depth > 0.5 ? 2 : 1))
