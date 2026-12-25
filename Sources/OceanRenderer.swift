@@ -146,6 +146,8 @@ struct SkyLighting: Equatable {
     let twilight: Double
     let sunX: Double
     let sunY: Double
+    let moonX: Double
+    let moonY: Double
     let title: String
 
     static func at(hour: Double) -> SkyLighting {
@@ -158,8 +160,13 @@ struct SkyLighting: Equatable {
         let twilight = max(0, 1 - abs(hour - 6) / 2.1, 1 - abs(hour - 18) / 2.1)
         let arc = min(1, max(0, (hour - 5) / 15))
         let title = hour < 4.5 || hour >= 20 ? "Starry night" : hour < 8 ? "Sunrise" : hour < 17 ? "Daylight" : "Sunset"
+        // The invisible part of the orbit wraps at midday, keeping midnight continuous.
+        let nightHour = hour >= 12 ? hour - 24 : hour
+        let phase = (nightHour - 0.5) * .pi / 18
+        let moonX = 0.5 + 0.36 * sin(phase)
+        let moonY = 0.89 + 0.055 * max(0, cos(phase))
         return SkyLighting(daylight: daylight, twilight: twilight, sunX: 0.15 + 0.70 * arc,
-                           sunY: 0.80 + 0.12 * sin(.pi * arc), title: title)
+                           sunY: 0.80 + 0.12 * sin(.pi * arc), moonX: moonX, moonY: moonY, title: title)
     }
 
     var moonOpacity: Double { 1 - daylight }
@@ -168,8 +175,6 @@ struct SkyLighting: Equatable {
 
     static let horizon = 0.73
     static let focalScale = 0.80
-    static let moonY = 0.90
-
     var sunlight: OceanRGB {
         let ivory = OceanRGB(1.0, 0.96, 0.85)
         return ivory + (OceanRGB(1.0, 0.72, 0.46) - ivory) * twilight
@@ -804,15 +809,16 @@ final class OceanRenderer {
 
         let width = Double(bounds.width)
         let height = Double(bounds.height)
-        let lighting = previewLighting ?? settings.sky.lighting(at: date)
         refreshBattery(showStatus && settings.showBattery)
         let baseSize = max(10, min(48, min(width * 0.041, height * 0.065)))
         let hasStatus = showStatus && (settings.showClock || battery != nil || liveWeather != nil)
         let clockSize = min(baseSize * settings.clock.size, height * 0.085)
         let center = settings.showClock ? settings.clock.position.anchor(width: width, clockSize: clockSize) : 0.5
         let halfWidth = hasStatus ? min(0.45, max(0.13, (clockSize * 3.6 + 8) / width)) : -1
+        let lighting = previewLighting ?? settings.sky.lighting(at: date)
         let solarX = lighting?.sunX ?? 0.5
-        let moonX = settings.showClock && settings.clock.position == .right ? 0.17 : 0.83
+        let moonX = lighting?.moonX ?? 0.5
+        let moonY = lighting?.moonY ?? SkyLighting.horizon
         // Use elapsed seconds so wave speed and display refresh do not change the fade.
         let elapsed = max(0, time - (lastWeatherTime ?? time)) / max(0.01, settings.speed)
         let smooth = transitionWeather && lastWeatherTime != nil
@@ -828,13 +834,13 @@ final class OceanRenderer {
         let cover = cloudOpacity
         let visibility = lighting?.visibility(cloudCover: cover) ?? 0
         let solarPower = (lighting?.sunOpacity ?? 0) * (0.46 + (lighting?.twilight ?? 0) * 0.90) * visibility
-        let lunarPower = (lighting?.moonlight ?? 0) * visibility * WeatherArtwork.moonTransmission(x: moonX, time: time, cover: cover)
+        let lunarPower = (lighting?.moonlight ?? 0) * visibility * WeatherArtwork.moonTransmission(x: moonX, y: moonY, time: time, cover: cover)
         let aspect = width / height
         let sun = solarPower > 0.01 ? IncidentLight(
             direction: SkyLighting.direction(x: solarX, y: lighting?.sunY ?? 0.8, aspect: aspect),
             power: solarPower, roughness: 0.145) : nil
         let moon = lunarPower > 0.01 ? IncidentLight(
-            direction: SkyLighting.direction(x: moonX, y: SkyLighting.moonY, aspect: aspect),
+            direction: SkyLighting.direction(x: moonX, y: moonY, aspect: aspect),
             power: lunarPower, roughness: 0.115) : nil
         // Use the same typography in logical display points on every monitor.
         // Only scale down when the actual view is a small preview.
@@ -930,7 +936,7 @@ final class OceanRenderer {
         if let lighting {
             weatherArtwork.drawSky(in: context, width: width, height: height, time: time,
                                    lighting: lighting, cloudCover: cover, brightness: settings.brightness,
-                                   theme: settings.theme, statusCenter: center, statusHalfWidth: halfWidth, solarX: solarX, moonX: moonX)
+                                   theme: settings.theme, statusCenter: center, statusHalfWidth: halfWidth, solarX: solarX)
         }
         let mix = sceneMix * sceneMix * (3 - 2 * sceneMix)
         let oldDensity = previousScene?.kind.cloudDensity ?? 0
@@ -960,7 +966,7 @@ final class OceanRenderer {
         }
         guard hasStatus else { return }
         drawStatus(in: context, width: width, height: height, settings: settings, weather: liveWeather,
-                   date: date, baseSize: baseSize, clockSize: clockSize, center: center)
+                   date: date, baseSize: baseSize, clockSize: clockSize, center: center, lighting: lighting)
     }
 
     private func refreshBattery(_ enabled: Bool) {
@@ -989,7 +995,7 @@ final class OceanRenderer {
 
     private func drawStatus(in context: CGContext, width: Double, height: Double,
                             settings: OceanSettings, weather: WeatherSnapshot?, date: Date,
-                            baseSize: Double, clockSize: Double, center: Double) {
+                            baseSize: Double, clockSize: Double, center: Double, lighting: SkyLighting?) {
         let clock = settings.clock
         let hasBattery = battery != nil
         let batterySize = max(4.5, min(15, baseSize * 0.32))
@@ -1003,6 +1009,12 @@ final class OceanRenderer {
         let total = rowHeights.reduce(0, +) + gap * Double(rowHeights.count - 1)
         // Allocate one compact block above the waves; all rows share the selected center.
         var top = min(height * 0.967, height * 0.865 + total / 2)
+        if let lighting, lighting.moonlight > 0 {
+            // Reserve space gradually as the crescent approaches the clock.
+            let gap = abs(lighting.moonX - center) - (clockSize * 3.6 + 8) / width
+            let t = min(1, max(0, (0.16 - gap) / 0.10))
+            top -= max(0, top - height * (lighting.moonY - 0.052)) * t * t * (3 - 2 * t) * min(1, lighting.moonlight / 0.04)
+        }
         func rowY(_ rowHeight: Double) -> Double {
             let y = top - rowHeight / 2
             top -= rowHeight + gap

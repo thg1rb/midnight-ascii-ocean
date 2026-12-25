@@ -186,11 +186,11 @@ build-settings.sh               # Build the companion application
 For example, after committing the changes for the next version:
 
 ```sh
-git tag -a v1.8.1 -m "Version 1.8.1"
-git push origin v1.8.1
+git tag -a v1.8.2 -m "Version 1.8.2"
+git push origin v1.8.2
 ```
 
-The workflow uses the tag to set the version in both bundles, builds for Apple Silicon, verifies the code signatures, renders a preview, and publishes the ZIP and `SHA256SUMS.txt` with generated release notes. Tags such as `v1.8.1-rc.1` are published as prereleases.
+The workflow uses the tag to set the version in both bundles, builds for Apple Silicon, verifies the code signatures, renders a preview, and publishes the ZIP and `SHA256SUMS.txt` with generated release notes. Tags such as `v1.8.2-rc.1` are published as prereleases.
 
 To test a build without publishing a release, open the **Build and release** workflow on the Actions tab and select **Run workflow** with publishing disabled (the default). If a tagged release needs to be retried using the current workflow, enter the existing version tag and enable **Publish or verify the release**. It checks out that tag, runs the same build and verification, and publishes the release if it does not exist. If it is already published, its existing download and checksum are verified. The default build uses the standard macOS Intel runner to cross-compile the Apple Silicon bundles, avoiding the constrained arm64 runner pool. Both release executables are checked for arm64 architecture and valid code signatures; renderer tests execute natively on the build host. For native Apple Silicon testing, select `macos-26` when dispatching the workflow manually. GitHub may still delay or cancel jobs when hosted runner capacity is exhausted.
 

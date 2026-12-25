@@ -16,9 +16,9 @@ struct WeatherAndSyncTest {
         precondition(WeatherArtwork.rainSlope(wind: shower.crosswind, depth: 0.5) == 0)
         precondition(WeatherArtwork.rainSlope(wind: 150, depth: 0) == 0.88)
         for x in [0.17, 0.83] {
-            precondition(WeatherArtwork.moonTransmission(x: x, time: 0, cover: 0) == 1)
-            let dim = WeatherArtwork.moonTransmission(x: x, time: 0, cover: 80)
-            let shifted = WeatherArtwork.moonTransmission(x: x, time: 13, cover: 80)
+            precondition(WeatherArtwork.moonTransmission(x: x, y: 0.90, time: 0, cover: 0) == 1)
+            let dim = WeatherArtwork.moonTransmission(x: x, y: 0.90, time: 0, cover: 80)
+            let shifted = WeatherArtwork.moonTransmission(x: x, y: 0.90, time: 13, cover: 80)
             precondition(dim > 0 && dim < 1 && abs(shifted - dim) > 0.05)
         }
         let legacy = Data(#"{"speed":0.8,"glyphSize":1.2,"brightness":0.9,"showClock":true,"useTwelveHourClock":true,"showBattery":true}"#.utf8)
@@ -97,6 +97,28 @@ struct WeatherAndSyncTest {
         precondition(SkyMode.automatic.lighting(at: dateAt(0), calendar: calendar)?.moonOpacity == 1)
         precondition(SkyMode.classic.lighting(at: dateAt(12)) == nil)
         let night = SkyLighting.at(hour: 0)
+        for minute in 0..<1440 {
+            let sky = SkyLighting.at(hour: Double(minute) / 60)
+            if sky.sunOpacity > 0 && sky.moonlight > 0 {
+                precondition(abs(sky.moonX - sky.sunX) > 0.45)
+            }
+            guard sky.moonlight > 0 else { continue }
+            let next = SkyLighting.at(hour: Double(minute + 1) / 60)
+            precondition(abs(next.moonX - sky.moonX) < 0.002 && abs(next.moonY - sky.moonY) < 0.001)
+            precondition(sky.moonY > SkyLighting.horizon && sky.moonY + 0.043 < 1)
+        }
+        let evening = SkyLighting.at(hour: 19 + 31.0 / 60)
+        precondition(evening.moonX < 0.25 && evening.sunX > 0.8)
+        var lunarScene = settings
+        lunarScene.showClock = false
+        lunarScene.showBattery = false
+        lunarScene.sky = .automatic
+        func localHour(_ hour: Int) -> Date {
+            Calendar.autoupdatingCurrent.date(from: DateComponents(year: 2026, month: 12, day: 23, hour: hour))!
+        }
+        let rising = render(time: 27, settings: lunarScene, weather: nil, date: localHour(21), showStatus: false)
+        let setting = render(time: 27, settings: lunarScene, weather: nil, date: localHour(3), showStatus: false)
+        precondition(rising.suffix(640 * 240 * 4) != setting.suffix(640 * 240 * 4))
         precondition(night.visibility(cloudCover: 95) < night.visibility(cloudCover: 0))
         precondition(night.moonlight == 1 && night.sunOpacity == 0)
         let dusk = SkyLighting.at(hour: 18)

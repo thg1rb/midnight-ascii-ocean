@@ -132,7 +132,7 @@ final class WeatherArtwork {
     /// ASCII celestial light is independent of the weather overlay and retains a black sky.
     func drawSky(in context: CGContext, width: Double, height: Double, time: Double,
                  lighting: SkyLighting, cloudCover: Double, brightness: Double, theme: OceanTheme,
-                 statusCenter: Double, statusHalfWidth: Double, solarX: Double, moonX: Double) {
+                 statusCenter: Double, statusHalfWidth: Double, solarX: Double) {
         self.statusCenter = statusCenter
         self.statusHalfWidth = statusHalfWidth
         let scale = min(1, max(0.32, min(width / 1000, height / 650)))
@@ -151,10 +151,10 @@ final class WeatherArtwork {
         }
         flushSky(in: context, theme: theme, brightness: brightness * max(0.15, night))
 
-        let moonOpacity = lighting.moonlight * visibility * Self.moonTransmission(x: moonX, time: time, cover: cloudCover)
+        let moonOpacity = lighting.moonlight * visibility * Self.moonTransmission(x: lighting.moonX, y: lighting.moonY, time: time, cover: cloudCover)
         if moonOpacity > 0.04 {
             prepare(size: 10.8 * scale)
-            drawCelestial(width: width, height: height, x: moonX, y: SkyLighting.moonY,
+            drawCelestial(width: width, height: height, x: lighting.moonX, y: lighting.moonY,
                           sun: false, radiusScale: 0.043)
             flushSky(in: context, theme: theme, brightness: brightness * moonOpacity, source: SkyLighting.silver)
         }
@@ -221,7 +221,7 @@ final class WeatherArtwork {
         guard let disc = discs[sun] else { return }
         for cell in disc.cells {
             let px = cx + cell.dx, py = cy + cell.dy
-            let fade = statusFade(x: px / width, y: py / height)
+            let fade = sun ? statusFade(x: px / width, y: py / height) : 1
             guard fade > 0.05 else { continue }
             add(cell.glyph, px, py, tone: Int((Double(cell.tone) * fade).rounded()))
         }
@@ -300,8 +300,8 @@ final class WeatherArtwork {
         return result
     }
 
-    static func moonTransmission(x: Double, time: Double, cover: Double) -> Double {
-        let mass = (profile(x: x, time: time) * verticalProfile(y: SkyLighting.moonY)).sum()
+    static func moonTransmission(x: Double, y: Double, time: Double, cover: Double) -> Double {
+        let mass = (profile(x: x, time: time) * verticalProfile(y: y)).sum()
         return 1 - min(1, cover / 80) * min(0.88, mass * 0.82)
     }
 
