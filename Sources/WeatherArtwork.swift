@@ -85,7 +85,8 @@ final class WeatherArtwork {
 
     func draw(in context: CGContext, width: Double, height: Double, time: Double,
               weather: WeatherSnapshot, brightness: Double, theme: OceanTheme,
-              cloudDensity: Double? = nil, statusCenter: Double = 0.5, statusHalfWidth: Double = 0.13,
+              cloudDensity: Double? = nil, rainAmount: Double = 1, cloudOffset: Double = 0,
+              statusCenter: Double = 0.5, statusHalfWidth: Double = 0.13,
               dynamicSky: Bool = false, water: WaterProbe) {
         self.statusCenter = statusCenter
         self.statusHalfWidth = statusHalfWidth
@@ -93,7 +94,7 @@ final class WeatherArtwork {
         prepare(size: 10.8 * scale)
 
         if let cloudDensity {
-            drawClouds(width: width, height: height, time: time, density: cloudDensity)
+            drawClouds(width: width, height: height, density: cloudDensity, offset: cloudOffset)
         } else {
             switch weather.kind {
             case .clear:
@@ -103,7 +104,7 @@ final class WeatherArtwork {
                 drawMist(width: width, height: height, time: time)
             case .rain, .storm:
                 drawPrecipitation(width: width, height: height, time: time, snow: false,
-                                  density: min(1, 0.42 + weather.precipitation * 0.11),
+                                  density: rainAmount * min(1, 0.42 + weather.precipitation * 0.11),
                                   wind: weather.crosswind, water: water)
             case .snow:
                 drawPrecipitation(width: width, height: height, time: time, snow: true,
@@ -132,7 +133,7 @@ final class WeatherArtwork {
     /// ASCII celestial light is independent of the weather overlay and retains a black sky.
     func drawSky(in context: CGContext, width: Double, height: Double, time: Double,
                  lighting: SkyLighting, cloudCover: Double, brightness: Double, theme: OceanTheme,
-                 statusCenter: Double, statusHalfWidth: Double, solarX: Double) {
+                 statusCenter: Double, statusHalfWidth: Double, solarX: Double, cloudOffset: Double) {
         self.statusCenter = statusCenter
         self.statusHalfWidth = statusHalfWidth
         let scale = min(1, max(0.32, min(width / 1000, height / 650)))
@@ -151,7 +152,7 @@ final class WeatherArtwork {
         }
         flushSky(in: context, theme: theme, brightness: brightness * max(0.15, night))
 
-        let moonOpacity = lighting.moonlight * visibility * Self.moonTransmission(x: lighting.moonX, y: lighting.moonY, time: time, cover: cloudCover)
+        let moonOpacity = lighting.moonlight * visibility * Self.moonTransmission(x: lighting.moonX, y: lighting.moonY, time: time, cover: cloudCover, offset: cloudOffset)
         if moonOpacity > 0.04 {
             prepare(size: 10.8 * scale)
             drawCelestial(width: width, height: height, x: lighting.moonX, y: lighting.moonY,
@@ -281,11 +282,11 @@ final class WeatherArtwork {
             (0.94, 0.915, 0.15, 0.038), (1.02, 0.878, 0.09, 0.024)
         ]
 
-    private static func profile(x: Double, time: Double) -> SIMD8<Double> {
-        let drift = 0.072 * sin(time * 0.12)
+    private static func profile(x: Double, offset: Double) -> SIMD8<Double> {
         var result = SIMD8<Double>.zero
         for (i, lobe) in lobes.enumerated() {
-            let dx = (x - lobe.0 - drift) / lobe.2
+            let distance = x - lobe.0 - offset
+            let dx = (distance - distance.rounded()) / lobe.2
             result[i] = exp(-1.6 * dx * dx)
         }
         return result
@@ -300,28 +301,37 @@ final class WeatherArtwork {
         return result
     }
 
-    static func moonTransmission(x: Double, y: Double, time: Double, cover: Double) -> Double {
-        let mass = (profile(x: x, time: time) * verticalProfile(y: y)).sum()
+    static func moonTransmission(x: Double, y: Double, time: Double, cover: Double, offset: Double? = nil) -> Double {
+        let mass = (profile(x: x, offset: offset ?? (0.072 * sin(time * 0.12))) * verticalProfile(y: y)).sum()
         return 1 - min(1, cover / 80) * min(0.88, mass * 0.82)
     }
 
-    private func drawClouds(width: Double, height: Double, time: Double, density: Double) {
+    private func drawClouds(width: Double, height: Double, density: Double, offset: Double) {
         let columns = max(32, min(235, Int(width / (fontSize * 0.64))))
         let rows = max(14, Int(height * 0.24 / (fontSize * 0.74)))
         // The Gaussian is separable. Reuse each horizontal profile across all rows.
         let profiles = (0..<columns).map { column in
-            Self.profile(x: Double(column) / Double(columns), time: time)
+            Self.profile(x: Double(column) / Double(columns), offset: offset)
+        }
+        // Factor the two travelling texture waves into per-column and per-row terms.
+        let texturePhases = (0..<columns).map { column in
+            let x = Double(column) / Double(columns) - offset
+            return SIMD4<Double>(sin(x * 91), cos(x * 91), sin(x * 48), cos(x * 48))
         }
         for row in 0..<rows {
             let y = 0.758 + 0.24 * Double(row) / Double(rows)
             let vertical = Self.verticalProfile(y: y)
+            let verticalTexture = SIMD4<Double>(0.14 * cos(y * 73), 0.14 * sin(y * 73),
+                                                0.16 * cos(y * 164), -0.16 * sin(y * 164))
+            let altitude = max(0, min(1, (0.97 - y) / 0.035))
+            if altitude == 0 { continue }
             for column in 0..<columns {
                 let x = Double(column) / Double(columns)
                 let mass = (profiles[column] * vertical).sum()
+                // Even the brightest possible texture cannot show through below this bound.
+                guard mass * 1.30 * density * altitude > 0.15 else { continue }
                 let seed = column * 313 + row * 127 + 81
-                let texture = 0.84 + 0.14 * sin(x * 91 + y * 73)
-                    + 0.16 * sin(x * 48 - y * 164) + 0.16 * noise(seed)
-                let altitude = max(0, min(1, (0.97 - y) / 0.035))
+                let texture = 0.84 + (texturePhases[column] * verticalTexture).sum() + 0.16 * noise(seed)
                 let value = min(1, mass * texture * density * altitude * statusFade(x: x, y: y))
                 guard value > 0.15, noise(seed + 18) < min(1, value * 1.6) else { continue }
                 let mark = value > 0.82 ? 7 : (value > 0.62 ? 6 : (value > 0.39 ? 4 : (value > 0.25 ? 3 : 1)))

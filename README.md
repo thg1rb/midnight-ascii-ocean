@@ -9,7 +9,7 @@ A native macOS screen saver that turns a moving, three-dimensional ocean into AS
 - A real-time procedural 3D ocean rendered with ASCII characters and a midnight-inspired color palette.
 - Calm, continuous motion at a target of 30 frames per second.
 - Six color themes, six curated presets, and adjustable wave speed, character size, and brightness.
-- A redesigned Settings interface with an animated live preview, palette swatches, and dedicated Appearance, Sky, Clock, Displays, and Power sections.
+- A redesigned Settings interface with an animated live preview, palette swatches, and dedicated Appearance, Sky, Clock, Displays, Power, and Effects sections.
 - Customizable digital clock with optional seconds and date, 24-hour or 12-hour (AM/PM) format, three type styles, three alignments, three colors, and adjustable size.
 - Dynamic Sky follows the Mac’s local time or displays a fixed sunrise, daylight, sunset, or starry night, with ASCII celestial art and warm reflections on the waves.
 - Optional live battery indicator showing charge level and charging status. On Macs without a detectable internal battery, the indicator stays hidden.
@@ -101,6 +101,8 @@ Choose Classic Midnight, Calm Night, Rainy Ocean, Aurora, Moonlight, or Deep Oce
 
 Use **Preview weather** to try offline conditions without saving them. Select **Use settings** to restore the configured weather independently of time. Rain and storms create sparse ASCII rings where drops meet the sea. Passing clouds dim the moon and its reflection together.
 
+Open **Effects** to adjust rain density, crest foam and reflections in Live Preview. **Reset Effects** restores just these three sliders. Rain also controls drop impacts. Choose Rain or Thunderstorm in Preview weather to compare wind-driven clouds and ripples. Foam appears on steep, wind-exposed crests and fades with the waves. The Reflections slider adjusts highlights from the sun, moon, or the fixed light in Classic sky. Each control ranges from 0% to 150% and starts at 100%.
+
 Drag **Sky time** below Live Preview to try 00:00–23:59, even with a fixed sky selected. The orange simulation label shows local time and day period. The draft clock follows the slider. **Now** clears the time override and returns to the configured sky. The simulated time stays out of saved settings, system time, and weather requests. While paused, moving the slider redraws just the selected instant. Covering or minimizing the window stops the animation timer until the preview becomes visible again.
 
 ### Displays
@@ -186,11 +188,11 @@ build-settings.sh               # Build the companion application
 For example, after committing the changes for the next version:
 
 ```sh
-git tag -a v1.8.2 -m "Version 1.8.2"
-git push origin v1.8.2
+git tag -a v1.9.0 -m "Version 1.9.0"
+git push origin v1.9.0
 ```
 
-The workflow uses the tag to set the version in both bundles, builds for Apple Silicon, verifies the code signatures, renders a preview, and publishes the ZIP and `SHA256SUMS.txt` with generated release notes. Tags such as `v1.8.2-rc.1` are published as prereleases.
+The workflow uses the tag to set the version in both bundles, builds for Apple Silicon, verifies the code signatures, renders a preview, and publishes the ZIP and `SHA256SUMS.txt` with generated release notes. Tags such as `v1.9.0-rc.1` are published as prereleases.
 
 To test a build without publishing a release, open the **Build and release** workflow on the Actions tab and select **Run workflow** with publishing disabled (the default). If a tagged release needs to be retried using the current workflow, enter the existing version tag and enable **Publish or verify the release**. It checks out that tag, runs the same build and verification, and publishes the release if it does not exist. If it is already published, its existing download and checksum are verified. The default build uses the standard macOS Intel runner to cross-compile the Apple Silicon bundles, avoiding the constrained arm64 runner pool. Both release executables are checked for arm64 architecture and valid code signatures; renderer tests execute natively on the build host. For native Apple Silicon testing, select `macos-26` when dispatching the workflow manually. GitHub may still delay or cancel jobs when hosted runner capacity is exhausted.
 
@@ -250,6 +252,8 @@ xcrun swiftc -O Sources/{Weather,WeatherArtwork,OceanRenderer}.swift Tests/Rende
   -framework AppKit -framework CoreText -framework IOKit -o build/renderer-benchmark
 /usr/bin/time -l build/renderer-benchmark 1
 /usr/bin/time -l build/renderer-benchmark 2
+build/renderer-benchmark 1 --rain
+build/renderer-benchmark 2 --storm
 ```
 
 ## Uninstall

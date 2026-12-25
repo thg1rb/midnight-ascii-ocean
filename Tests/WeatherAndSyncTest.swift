@@ -77,6 +77,44 @@ struct WeatherAndSyncTest {
             let image = render(time: 27, settings: themed, weather: nil)
             precondition(images.insert(image).inserted, "Each theme must have a distinct render")
         }
+        precondition(migrated.rainAmount == 1 && migrated.foamAmount == 1 && migrated.reflectionAmount == 1)
+        var tuned = settings
+        tuned.rainAmount = 0
+        tuned.foamAmount = 0.35
+        tuned.reflectionAmount = 1.5
+        let restored = try JSONDecoder().decode(OceanSettings.self, from: JSONEncoder().encode(tuned))
+        precondition(restored == tuned)
+        tuned.foamAmount = 2
+        tuned.rainAmount = -1
+        precondition(tuned.validated().foamAmount == 1.5 && tuned.validated().rainAmount == 0)
+        let squall = OceanAtmosphere.storm.snapshot!
+        func stormImage(_ options: OceanSettings) -> Data {
+            render(time: 27, settings: options, weather: squall)
+        }
+        let originalStorm = stormImage(settings)
+        var effect = settings
+        effect.rainAmount = 0
+        precondition(originalStorm != stormImage(effect))
+        effect = settings
+        effect.foamAmount = 0
+        precondition(originalStorm != stormImage(effect))
+        effect = settings
+        effect.reflectionAmount = 0
+        precondition(originalStorm != stormImage(effect))
+        precondition(OceanRenderer.projectedWind(-48) == -1 && OceanRenderer.projectedWind(24) == 0.5)
+        var east = squall
+        east.windDirection = 90
+        var west = squall
+        west.windDirection = 270
+        var waterOnly = settings
+        waterOnly.rainAmount = 0
+        let westFrame = render(time: 27, settings: waterOnly, weather: west)
+        let eastFrame = render(time: 27, settings: waterOnly, weather: east)
+        precondition(westFrame.prefix(640 * 80 * 4) != eastFrame.prefix(640 * 80 * 4))
+        precondition(westFrame.suffix(640 * 180 * 4) != eastFrame.suffix(640 * 180 * 4))
+        let cloud = WeatherArtwork.moonTransmission(x: 0.84, y: 0.94, time: 0, cover: 80)
+        let moving = WeatherArtwork.moonTransmission(x: 0.94, y: 0.94, time: 0, cover: 80, offset: 0.10)
+        precondition(abs(cloud - moving) < 0.000001)
         var rainy = settings
         rainy.atmosphere = .rain
         precondition(render(time: 27, settings: rainy, weather: nil) != baseline)
@@ -200,7 +238,7 @@ struct WeatherAndSyncTest {
         precondition(clockRender != render(time: 27, settings: custom, weather: nil, date: dateAt(12)))
         custom.clock.size = 99
         precondition(custom.validated().clock.size == ClockCustomization.sizeRange.upperBound)
-        print("PASS: settings migration, weather classification, deterministic synchronized animation, themes, presets, dynamic sky, reflections, display routing, and clock customization")
+        print("PASS: wind, rain, foam, reflections, settings migration, weather classification, deterministic synchronized animation, themes, presets, dynamic sky, reflections, display routing, and clock customization")
 
         if CommandLine.arguments.contains("--live") {
             try liveWeatherCheck()

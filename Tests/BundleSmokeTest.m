@@ -161,7 +161,7 @@ int main(int argc, const char *argv[]) {
         [clockPosition selectItemAtIndex:2];
         [NSApp sendAction:clockPosition.action to:clockPosition.target from:clockPosition];
         NSSegmentedControl *sections = FindSections(sheet.contentView);
-        if (!sections || sections.segmentCount != 5) return 23;
+        if (!sections || sections.segmentCount != 6) return 23;
         sections.selectedSegment = 1;
         [NSApp sendAction:sections.action to:sections.target from:sections];
         Pump(0.08);
@@ -176,6 +176,22 @@ int main(int argc, const char *argv[]) {
         [NSApp sendAction:sections.action to:sections.target from:sections];
         if (display.isHiddenOrHasHiddenAncestor) return 32;
         [Snapshot(sheet.contentView) writeToFile:[output stringByAppendingPathComponent:@"settings-displays.png"] atomically:YES];
+        sections.selectedSegment = 5;
+        [NSApp sendAction:sections.action to:sections.target from:sections];
+        Pump(0.1);
+        if (!buttons[@"Reset Effects"]) return 43;
+        NSMutableArray *effects = [NSMutableArray array];
+        for (NSSlider *slider in sliders) {
+            if (slider.minValue == 0 && slider.maxValue == 1.5) {
+                [effects addObject:slider];
+                slider.doubleValue = 0.35;
+                [NSApp sendAction:slider.action to:slider.target from:slider];
+            }
+        }
+        if (effects.count != 3) return 44;
+        [(NSButton *)buttons[@"Reset Effects"] performClick:nil];
+        for (NSSlider *slider in effects) if (slider.doubleValue != 1) return 45;
+        [Snapshot(sheet.contentView) writeToFile:[output stringByAppendingPathComponent:@"settings-effects.png"] atomically:YES];
         sections.selectedSegment = 0;
         [NSApp sendAction:sections.action to:sections.target from:sections];
         NSData *previewFirst = Snapshot(livePreview);
@@ -206,7 +222,7 @@ int main(int argc, const char *argv[]) {
         if (!buttons[@"Show clock"] || !buttons[@"Show battery status"] || !format ||
             !buttons[@"Dynamic Weather"] || !buttons[@"Synchronize wave motion across displays"] ||
             !buttons[@"Reduce frame rate on battery or in Low Power Mode"]) return 16;
-        if (sliders.count != 4 || !buttons[@"Done"] || !buttons[@"Restore Defaults"] || !buttons[@"Cancel"]) return 8;
+        if (sliders.count != 7 || !buttons[@"Done"] || !buttons[@"Restore Defaults"] || !buttons[@"Cancel"]) return 8;
         sky = FindPopUp(sheet.contentView, @"Dynamic Sky");
         clockPosition = FindPopUp(sheet.contentView, @"Clock position");
         if (sky.indexOfSelectedItem != originalSky || clockPosition.indexOfSelectedItem != originalPosition) return 22;

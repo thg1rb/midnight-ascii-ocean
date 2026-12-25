@@ -331,7 +331,7 @@ final class OceanOptionsController: NSObject, NSWindowDelegate {
     private let searchButton = NSButton(title: "Search", target: nil, action: nil)
     private let locationPopup = NSPopUpButton()
     private let weatherStatus = NSTextField(labelWithString: "")
-    private let sectionSelector = NSSegmentedControl(labels: ["Appearance", "Sky", "Clock", "Displays", "Power"],
+    private let sectionSelector = NSSegmentedControl(labels: ["Appearance", "Sky", "Clock", "Displays", "Power", "Effects"],
                                                       trackingMode: .selectOne, target: nil, action: nil)
     private var sections: [NSView] = []
     private var locations: [WeatherLocation] = []
@@ -355,6 +355,12 @@ final class OceanOptionsController: NSObject, NSWindowDelegate {
     )
     private let speedValue = NSTextField(labelWithString: "")
     private let sizeValue = NSTextField(labelWithString: "")
+    private let rainSlider = NSSlider(value: 1, minValue: 0, maxValue: 1.5, target: nil, action: nil)
+    private let foamSlider = NSSlider(value: 1, minValue: 0, maxValue: 1.5, target: nil, action: nil)
+    private let reflectionSlider = NSSlider(value: 1, minValue: 0, maxValue: 1.5, target: nil, action: nil)
+    private let rainValue = NSTextField(labelWithString: "")
+    private let foamValue = NSTextField(labelWithString: "")
+    private let reflectionValue = NSTextField(labelWithString: "")
     private let brightnessValue = NSTextField(labelWithString: "")
 
     init(standalone: Bool = false) {
@@ -588,7 +594,16 @@ final class OceanOptionsController: NSObject, NSWindowDelegate {
             energySwitch,
             detail("Ease from 30 to 20 FPS over five seconds on battery or in Low Power Mode. Preview runs at 15 FPS.")
         ], spacing: 10)
-        sections = [appearance, weather, clock, displays, performance]
+        let resetEffects = NSButton(title: "Reset Effects", target: self, action: #selector(restoreEffects))
+        let effects = vertical([
+            sliderRow("Rain density", rainSlider, rainValue),
+            sliderRow("Crest foam", foamSlider, foamValue),
+            sliderRow("Reflections", reflectionSlider, reflectionValue),
+            separator(),
+            detail("Try Rain or Thunderstorm in Preview weather. Stronger winds create more foam. Reflections follow the sun and moon in Dynamic Sky."),
+            resetEffects
+        ], spacing: 14)
+        sections = [appearance, weather, clock, displays, performance, effects]
 
         sectionSelector.target = self
         sectionSelector.action = #selector(sectionChanged)
@@ -648,6 +663,9 @@ final class OceanOptionsController: NSObject, NSWindowDelegate {
             speed: speedSlider.doubleValue,
             glyphSize: sizeSlider.doubleValue,
             brightness: brightnessSlider.doubleValue,
+            rainAmount: rainSlider.doubleValue,
+            foamAmount: foamSlider.doubleValue,
+            reflectionAmount: reflectionSlider.doubleValue,
             showClock: clockSwitch.state == .on,
             useTwelveHourClock: clockFormat.indexOfSelectedItem == 1,
             showBattery: batterySwitch.state == .on,
@@ -690,6 +708,9 @@ final class OceanOptionsController: NSObject, NSWindowDelegate {
     private func setControls(_ settings: OceanSettings) {
         speedSlider.doubleValue = settings.speed
         sizeSlider.doubleValue = settings.glyphSize
+        rainSlider.doubleValue = settings.rainAmount
+        foamSlider.doubleValue = settings.foamAmount
+        reflectionSlider.doubleValue = settings.reflectionAmount
         brightnessSlider.doubleValue = settings.brightness
         themePopup.selectItem(at: OceanTheme.allCases.firstIndex(of: settings.theme)!)
         atmospherePopup.selectItem(at: OceanAtmosphere.allCases.firstIndex(of: settings.atmosphere)!)
@@ -722,7 +743,17 @@ final class OceanOptionsController: NSObject, NSWindowDelegate {
         }
     }
 
+    @objc private func restoreEffects() {
+        rainSlider.doubleValue = OceanSettings.standard.rainAmount
+        foamSlider.doubleValue = OceanSettings.standard.foamAmount
+        reflectionSlider.doubleValue = OceanSettings.standard.reflectionAmount
+        controlChanged()
+    }
+
     @objc private func controlChanged() {
+        rainValue.stringValue = String(format: "%.0f%%", rainSlider.doubleValue * 100)
+        foamValue.stringValue = String(format: "%.0f%%", foamSlider.doubleValue * 100)
+        reflectionValue.stringValue = String(format: "%.0f%%", reflectionSlider.doubleValue * 100)
         speedValue.stringValue = String(format: "%.2f×", speedSlider.doubleValue)
         sizeValue.stringValue = String(format: "%.0f%%", sizeSlider.doubleValue * 100)
         brightnessValue.stringValue = String(format: "%.0f%%", brightnessSlider.doubleValue * 100)

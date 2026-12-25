@@ -24,6 +24,8 @@ import QuartzCore
     settings.clock.date = true
     let instant = Date(timeIntervalSince1970: 1_777_788_000)
     let transition = CommandLine.arguments.contains("--transition")
+    let fixedScene: OceanAtmosphere? = CommandLine.arguments.contains("--storm") ? .storm :
+      (CommandLine.arguments.contains("--rain") ? .rain : nil)
     let frames = transition ? 320 : 180
     var times = [Double]()
     let start = CACurrentMediaTime()
@@ -34,7 +36,7 @@ import QuartzCore
           let scene: OceanAtmosphere = frame < 60 ? .cloudy : .rain
           renderer.draw(
             in: ctx, bounds: bounds, time: Double(frame) / 30, settings: settings,
-            weather: transition ? scene.snapshot : nil, date: instant)
+            weather: transition ? scene.snapshot : fixedScene?.snapshot, date: instant)
         }
       }
       if frame >= 30 { times.append((CACurrentMediaTime() - before) * 1000) }

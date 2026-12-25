@@ -259,6 +259,9 @@ struct ClockCustomization: Codable, Equatable {
 struct OceanSettings: Equatable, Codable {
     var speed: Double = 0.72
     var glyphSize: Double = 1.0
+    var rainAmount: Double = 1.0
+    var foamAmount: Double = 1.0
+    var reflectionAmount: Double = 1.0
     var brightness: Double = 1.0
     var showClock: Bool = false
     var useTwelveHourClock: Bool = false
@@ -276,11 +279,17 @@ struct OceanSettings: Equatable, Codable {
 
     // Older settings records do not have the clock format or battery fields.
     private enum CodingKeys: String, CodingKey {
+        case rainAmount
+        case foamAmount
+        case reflectionAmount
         case speed, glyphSize, brightness, showClock, useTwelveHourClock, showBattery
         case dynamicWeather, weatherLocation, statusDisplay, syncMonitors, energySaver, theme, atmosphere, sky, clock
     }
 
     init(speed: Double = 0.72, glyphSize: Double = 1.0, brightness: Double = 1.0,
+         rainAmount: Double = 1,
+         foamAmount: Double = 1,
+         reflectionAmount: Double = 1,
          showClock: Bool = false, useTwelveHourClock: Bool = false, showBattery: Bool = true,
          dynamicWeather: Bool = false, weatherLocation: WeatherLocation? = nil,
          statusDisplay: String = "all", syncMonitors: Bool = true, energySaver: Bool = true,
@@ -288,6 +297,9 @@ struct OceanSettings: Equatable, Codable {
          sky: SkyMode = .classic, clock: ClockCustomization = ClockCustomization()) {
         self.speed = speed
         self.glyphSize = glyphSize
+        self.rainAmount = rainAmount
+        self.foamAmount = foamAmount
+        self.reflectionAmount = reflectionAmount
         self.brightness = brightness
         self.showClock = showClock
         self.useTwelveHourClock = useTwelveHourClock
@@ -309,6 +321,9 @@ struct OceanSettings: Equatable, Codable {
             speed: try container.decodeIfPresent(Double.self, forKey: .speed) ?? 0.72,
             glyphSize: try container.decodeIfPresent(Double.self, forKey: .glyphSize) ?? 1.0,
             brightness: try container.decodeIfPresent(Double.self, forKey: .brightness) ?? 1.0,
+            rainAmount: try container.decodeIfPresent(Double.self, forKey: .rainAmount) ?? 1,
+            foamAmount: try container.decodeIfPresent(Double.self, forKey: .foamAmount) ?? 1,
+            reflectionAmount: try container.decodeIfPresent(Double.self, forKey: .reflectionAmount) ?? 1,
             showClock: try container.decodeIfPresent(Bool.self, forKey: .showClock) ?? false,
             useTwelveHourClock: try container.decodeIfPresent(Bool.self, forKey: .useTwelveHourClock) ?? false,
             showBattery: try container.decodeIfPresent(Bool.self, forKey: .showBattery) ?? true,
@@ -344,6 +359,9 @@ struct OceanSettings: Equatable, Codable {
             speed: clamp(speed, Self.speedRange, Self.standard.speed),
             glyphSize: clamp(glyphSize, Self.glyphSizeRange, Self.standard.glyphSize),
             brightness: clamp(brightness, Self.brightnessRange, Self.standard.brightness),
+            rainAmount: clamp(rainAmount, 0...1.5, 1),
+            foamAmount: clamp(foamAmount, 0...1.5, 1),
+            reflectionAmount: clamp(reflectionAmount, 0...1.5, 1),
             showClock: showClock,
             useTwelveHourClock: useTwelveHourClock,
             showBattery: showBattery,
@@ -462,7 +480,7 @@ final class OceanRenderer {
     private let lightLevels = 8
     private let hueSteps = 4
     private var lastFontSize: CGFloat = 0
-    private var font: CTFont?
+    private var waterFont: CGFont?
     private var glyphs: [CGGlyph] = []
     private var cellWidth: CGFloat = 0
     private var ascent: CGFloat = 0
@@ -482,10 +500,11 @@ final class OceanRenderer {
         var elevation = 0.0
         var tilt = 0.0
         for (i, wave) in waves.enumerated() {
-            let gust = i >= 3 ? sin(time * 2.2 + Double(i)) * windMotion * 0.9 : 0
-            let angle = wave.kx * worldX + wave.kz * z + wave.phase - time * wave.frequency + gust
+            let phase = time == lastWeatherTime ? framePhase[i] : wavePhase(i, at: time)
+            let angle = wave.kx * worldX + wave.kz * z + wave.phase + phase
             elevation += wave.amplitude * sin(angle)
-            tilt += wave.amplitude * wave.kx * cos(angle)
+            // Bisection only needs height; tilt is consumed at impact.
+            if timeOfHit != nil { tilt += wave.amplitude * wave.kx * cos(angle) }
         }
         let column = Int(floor(x / stepX))
         let index = Int(ceil((flatY + height * 0.20) / (stepY * 0.78)))
@@ -494,23 +513,30 @@ final class OceanRenderer {
             return RainSurface(y: y, tilt: 0, crest: .infinity)
         }
         let start = column * samplesPerColumn
-        var crest = foreground[start + index]
+        let end = start + index
+        var crest = foreground[end]
         // A crest can move between the collision and this frame. Reconstruct its
         // silhouette only for the actual hit, never during the root search.
         if let instant = timeOfHit {
+            // Recent hits often share the current silhouette. Only skip the historical
+            // scan when a nearer crest is guaranteed to cover this point at impact.
+            let age = abs((lastWeatherTime ?? instant) - instant)
+            if crest > y + age * maximumRise * waveHeight * (horizon + height * 0.20) / 2.32 {
+                return RainSurface(y: y, tilt: 0, crest: crest)
+            }
             var sine = SIMD8<Double>.zero
             var cosine = SIMD8<Double>.zero
             for i in waves.indices {
-                let gust = i >= 3 ? sin(instant * 2.2 + Double(i)) * windMotion * 0.9 : 0
-                let angle = -instant * waves[i].frequency + gust
+                let angle = wavePhase(i, at: instant)
                 sine[i] = sin(angle)
                 cosine[i] = cos(angle)
             }
             crest = -Double.infinity
-            for index in start..<(start + index) {
+            for index in (start..<end).reversed() {
                 let g = grid[index]
                 let elevation = (g.sine * cosine + g.cosine * sine).sum() * waveHeight
                 crest = max(crest, g.flatY + elevation * g.projection)
+                if crest > y { break }
             }
         }
         return RainSurface(y: y, tilt: tilt * waveHeight, crest: crest)
@@ -529,6 +555,24 @@ final class OceanRenderer {
     private var waveHeight = 1.0
     private var seaBrightness = 1.0
     private var windMotion = 0.0
+    static func projectedWind(_ kmh: Double) -> Double {
+        min(1, max(-1, kmh / 48))
+    }
+
+    private var maximumRise = 0.0
+    private var windTravel = 0.0
+    private var lateralWind = 0.0
+    private var framePhase = SIMD8<Double>.zero
+
+    // The same phase drives water glyphs and the collision solver. Long swells
+    // keep their inertia while short waves travel with the projected wind.
+    private func wavePhase(_ i: Int, at time: Double) -> Double {
+        guard i >= 3 else { return -time * waves[i].frequency }
+        let travel = windTravel + (time - (lastWeatherTime ?? time)) * lateralWind
+        let gust = sin(time * 2.2 + Double(i)) * windMotion * 0.9
+        return -time * waves[i].frequency + gust - waves[i].kx * travel * 1.25
+    }
+
     private var cachedWeatherLine: CTLine?
     private var cachedWeatherText = ""
     private var cachedWeatherSize = 0.0
@@ -583,10 +627,10 @@ final class OceanRenderer {
     }
 
     private func prepareFont(size: CGFloat) {
-        guard font == nil || abs(size - lastFontSize) > 0.01 else { return }
+        guard waterFont == nil || abs(size - lastFontSize) > 0.01 else { return }
         lastFontSize = size
         let mono = CTFontCreateWithName("Menlo-Regular" as CFString, size, nil)
-        font = mono
+        waterFont = CTFontCopyGraphicsFont(mono, nil)
         glyphs = Array(repeating: 0, count: characters.count)
         _ = CTFontGetGlyphsForCharacters(mono, characters, &glyphs, characters.count)
         var advance = CGSize.zero
@@ -723,7 +767,7 @@ final class OceanRenderer {
 
     @inline(__always)
     private func sampleCell(_ sample: Surface, geometry: SampleGeometry, cameraHeight: Double,
-                            sun: IncidentLight?, moon: IncidentLight?) -> Cell {
+                            sun: IncidentLight?, moon: IncidentLight?, reflection: Double) -> Cell {
         let x = geometry.x
         let z = geometry.z
         let length = sqrt(1 + sample.dx * sample.dx + sample.dz * sample.dz)
@@ -746,12 +790,12 @@ final class OceanRenderer {
         // Classic sky keeps its original studio light. With a sky, compute
         // specular glints only from the visible bodies, never from a second fixed sun.
         var accent = 0.0
-        if sun == nil && moon == nil {
+        if sun == nil && moon == nil && reflection > 0 {
             let hx = vx + 0.36
             let hy = vy + 0.37
             let hz = vz - 0.856
             let halfLength = sqrt(hx * hx + hy * hy + hz * hz)
-            accent = pow(max(0, (nx * hx + ny * hy + nz * hz) / halfLength), 15) * 0.69
+            accent = pow(max(0, (nx * hx + ny * hy + nz * hz) / halfLength), 15) * 0.69 * reflection
         }
         let facing = nx * vx + ny * vy + nz * vz
         let reflection = 1 - max(0, facing)
@@ -765,12 +809,12 @@ final class OceanRenderer {
         let shade = min(1, max(0, pow(light, 0.78) * (0.79 + detail * 0.20) * (0.64 + 0.36 * reach) * horizonFade))
         var intensity = 0.0
         var bank = 0
-        if sun != nil || moon != nil {
+        if reflection > 0 && (sun != nil || moon != nil) {
             let view = OceanRGB(vx, vy, vz)
             let warm = sun?.glint(normal: normal, view: view, facing: facing) ?? 0
             let cool = moon?.glint(normal: normal, view: view, facing: facing) ?? 0
             let scatter = 0.14 + 0.86 * max(crest, shade * shade)
-            intensity = min(1, (warm + cool) * horizonFade * (0.82 + 0.18 * detail) * scatter * 2.45)
+            intensity = min(1, reflection * (warm + cool) * horizonFade * (0.82 + 0.18 * detail) * scatter * 2.45)
             if cool > 0 && colors.count > colorCount + lightLevels * glintCount {
                 let hue = Int(Double(hueSteps) * cool / (warm + cool) + 0.5)
                 bank = min(hueSteps, hue) * lightLevels
@@ -831,10 +875,22 @@ final class OceanRenderer {
         if sceneMix == 1 { previousScene = nil }
         let blend = smooth ? 1 - exp(-elapsed / 3) : 1
         cloudOpacity += ((weather?.cloudCover ?? 0) - cloudOpacity) * blend
+        let targetLateral = Self.projectedWind(weather?.crosswind ?? 0)
+        let initialWind = lateralWind
+        lateralWind += (targetLateral - lateralWind) * blend
+        let delta = time - (lastWeatherTime ?? time)
+        if smooth && delta >= 0 {
+            // Integrate exponential smoothing exactly, including a wind reversal
+            // between frames on monitors with different refresh rates.
+            windTravel += delta * targetLateral + (initialWind - targetLateral) * 3 * settings.speed * blend
+        } else {
+            windTravel = time * lateralWind
+        }
+        let cloudOffset = windTravel * 0.018 + 0.018 * sin(time * 0.12)
         let cover = cloudOpacity
         let visibility = lighting?.visibility(cloudCover: cover) ?? 0
         let solarPower = (lighting?.sunOpacity ?? 0) * (0.46 + (lighting?.twilight ?? 0) * 0.90) * visibility
-        let lunarPower = (lighting?.moonlight ?? 0) * visibility * WeatherArtwork.moonTransmission(x: moonX, y: moonY, time: time, cover: cover)
+        let lunarPower = (lighting?.moonlight ?? 0) * visibility * WeatherArtwork.moonTransmission(x: moonX, y: moonY, time: time, cover: cover, offset: cloudOffset)
         let aspect = width / height
         let sun = solarPower > 0.01 ? IncidentLight(
             direction: SkyLighting.direction(x: solarX, y: lighting?.sunY ?? 0.8, aspect: aspect),
@@ -862,7 +918,7 @@ final class OceanRenderer {
         }
         lastWeatherTime = time
         prepareColors(brightness: settings.brightness * seaBrightness, theme: settings.theme, lighting: lighting)
-        guard let font else { return }
+        guard let waterFont else { return }
 
         let stepX = Double(cellWidth)
         let stepY = Double(fontSize) * 1.19
@@ -880,9 +936,13 @@ final class OceanRenderer {
         prepareGrid(width: width, height: height, stepX: stepX, stepY: stepY)
         var phaseSine = SIMD8<Double>.zero
         var phaseCosine = SIMD8<Double>.zero
+        maximumRise = 0
         for i in waves.indices {
-            let disturbance = i >= 3 ? sin(time * 2.2 + Double(i)) * windMotion * 0.9 : 0
-            let phase = -time * waves[i].frequency + disturbance
+            let wave = waves[i]
+            let extraRate = i < 3 ? 0 : 1.98 * windMotion + abs(wave.kx * lateralWind * 1.25)
+            maximumRise += wave.amplitude * (wave.frequency + extraRate)
+            let phase = wavePhase(i, at: time)
+            framePhase[i] = phase
             phaseSine[i] = sin(phase)
             phaseCosine[i] = cos(phase)
         }
@@ -892,8 +952,11 @@ final class OceanRenderer {
             batches[i].positions.removeAll(keepingCapacity: true)
         }
 
+        let foamStrength = settings.foamAmount * windMotion
         let baseline = Double((CGFloat(stepY) - ascent - descent) / 2 + descent) - stepY * 0.5
-        let needsRain = [weather?.kind, previousScene?.kind].contains { $0 == .rain || $0 == .storm }
+        let needsRain = settings.rainAmount > 0 && [weather?.kind, previousScene?.kind].contains {
+            $0 == .rain || $0 == .storm
+        }
         if needsRain && foreground.count != grid.count {
             foreground = Array(repeating: 0, count: grid.count)
         }
@@ -920,7 +983,18 @@ final class OceanRenderer {
                 let cosine = geometry.cosine * phaseCosine - geometry.sine * phaseSine
                 let sample = Surface(height: elevation, dx: (cosine * waveKX).sum() * waveHeight,
                                      dz: (cosine * waveKZ).sum() * waveHeight)
-                let cell = sampleCell(sample, geometry: geometry, cameraHeight: 2.32, sun: sun, moon: moon)
+                var cell = sampleCell(sample, geometry: geometry, cameraHeight: 2.32, sun: sun, moon: moon, reflection: settings.reflectionAmount)
+                if foamStrength > 0 && elevation > 0.48 {
+                    let steepness = sample.dx * sample.dx + sample.dz * sample.dz
+                    let breaking = min(1, max(0, (steepness - 0.35) * 1.35))
+                    let foam = min(1, foamStrength * breaking * (elevation - 0.48) * geometry.detail * geometry.horizonFade)
+                    if foam > 0.08 {
+                        cell.glyph = max(cell.glyph, foam > 0.45 ? 9 : 6)
+                        if cell.shade < colorCount {
+                            cell.shade += Int(Double(colorCount - 1 - cell.shade) * foam)
+                        }
+                    }
+                }
                 guard cell.glyph != 0 else { continue }
                 let shade = max(1, cell.shade)
                 batches[shade].glyphs.append(glyphs[cell.glyph])
@@ -928,15 +1002,21 @@ final class OceanRenderer {
             }
         }
 
+        context.saveGState()
+        // Glyph IDs and positions are already resolved, so draw the batches directly.
+        context.setFont(waterFont)
+        context.setFontSize(fontSize)
         for i in batches.indices where !batches[i].glyphs.isEmpty {
             context.setFillColor(colors[i])
-            CTFontDrawGlyphs(font, batches[i].glyphs, batches[i].positions, batches[i].glyphs.count, context)
+            context.showGlyphs(batches[i].glyphs, at: batches[i].positions)
         }
+
+        context.restoreGState()
 
         if let lighting {
             weatherArtwork.drawSky(in: context, width: width, height: height, time: time,
                                    lighting: lighting, cloudCover: cover, brightness: settings.brightness,
-                                   theme: settings.theme, statusCenter: center, statusHalfWidth: halfWidth, solarX: solarX)
+                                   theme: settings.theme, statusCenter: center, statusHalfWidth: halfWidth, solarX: solarX, cloudOffset: cloudOffset)
         }
         let mix = sceneMix * sceneMix * (3 - 2 * sceneMix)
         let oldDensity = previousScene?.kind.cloudDensity ?? 0
@@ -948,7 +1028,7 @@ final class OceanRenderer {
             context.setAlpha(CGFloat(opacity))
             weatherArtwork.draw(in: context, width: width, height: height, time: time,
                                 weather: weather, brightness: settings.brightness, theme: settings.theme,
-                                cloudDensity: cloudsOnly ? density : nil,
+                                cloudDensity: cloudsOnly ? density : nil, rainAmount: settings.rainAmount, cloudOffset: cloudOffset,
                                 statusCenter: center, statusHalfWidth: halfWidth, dynamicSky: lighting != nil) { x, flatY, instant, atImpact in
                 self.rainSurface(x: x, flatY: flatY, time: instant, timeOfHit: atImpact ? instant : nil, width: width, height: height,
                                  stepX: stepX, stepY: stepY)
