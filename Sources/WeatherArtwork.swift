@@ -1,6 +1,15 @@
 import AppKit
 import CoreText
 
+struct RainSurface {
+    let y: Double
+    let tilt: Double
+    let crest: Double
+    var visible: Bool { y >= crest }
+}
+
+typealias WaterProbe = (_ x: Double, _ flatY: Double, _ time: Double, _ atImpact: Bool) -> RainSurface
+
 extension WeatherKind {
     var cloudDensity: Double {
         switch self {
@@ -77,7 +86,7 @@ final class WeatherArtwork {
     func draw(in context: CGContext, width: Double, height: Double, time: Double,
               weather: WeatherSnapshot, brightness: Double, theme: OceanTheme,
               cloudDensity: Double? = nil, statusCenter: Double = 0.5, statusHalfWidth: Double = 0.13,
-              dynamicSky: Bool = false) {
+              dynamicSky: Bool = false, water: WaterProbe) {
         self.statusCenter = statusCenter
         self.statusHalfWidth = statusHalfWidth
         let scale = min(1, max(0.32, min(width / 1000, height / 650)))
@@ -95,10 +104,10 @@ final class WeatherArtwork {
             case .rain, .storm:
                 drawPrecipitation(width: width, height: height, time: time, snow: false,
                                   density: min(1, 0.42 + weather.precipitation * 0.11),
-                                  wind: weather.windSpeed)
+                                  wind: weather.crosswind, water: water)
             case .snow:
                 drawPrecipitation(width: width, height: height, time: time, snow: true,
-                                  density: 0.68, wind: weather.windSpeed)
+                                  density: 0.68, wind: weather.windSpeed, water: water)
             }
 
         }
@@ -344,41 +353,102 @@ final class WeatherArtwork {
     }
 
     private func drawPrecipitation(width: Double, height: Double, time: Double,
-                                   snow: Bool, density: Double, wind: Double) {
+                                   snow: Bool, density: Double, wind: Double, water: WaterProbe) {
         let count = Int(min(650, max(95, width / 2.6)) * density)
-        let fallRate = snow ? 0.027 : 0.18
         let drift = min(0.17, 0.02 + wind * 0.0016)
         for i in 0..<count {
             let depth = noise(i * 17 + 18)
-            let rate = fallRate * (0.65 + depth * 0.9)
-            let y = wrap(noise(i * 31 + 27) - time * rate)
-            let x = wrap(noise(i * 47 + 9) + time * drift * rate / fallRate * 0.35)
-            // Trace a sparse subset back to the instant it crossed the water.
-            if !snow && i % 11 == 0 {
-                let surface = 0.06 + noise(i * 53 + 37) * 0.60
-                let age = (surface - y) / rate
-                if age >= 0 {
-                    if age < 1.25 {
-                        let depthScale = 1 - surface / SkyLighting.horizon
-                        let radius = fontSize * (0.45 + depthScale * 3.2) * sqrt(age)
-                        let impact = wrap(x - age * drift * rate / fallRate * 0.35) * width
-                        for k in 0..<10 {
-                            let angle = Double(k) * .pi / 5
-                            guard noise(i * 71 + k) > age / 1.25 else { continue }
-                            add(k % 5 == 0 ? 2 : 4, impact + radius * cos(angle),
-                                surface * height + radius * (0.1 + depthScale * 0.31) * sin(angle),
-                                tone: age < 0.32 ? 2 : (age < 0.75 ? 1 : 0))
+            if !snow {
+                let flatY = (0.06 + noise(i * 53 + 37) * 0.60) * height
+                let rate = 0.26 + depth * 0.34
+                let slope = Self.rainSlope(wind: wind, depth: depth)
+                let cycle = time * rate + noise(i * 31 + 27)
+                let travel = wrap(cycle) * height
+                let seed = i * 47 &+ Int(floor(cycle)) &* 7919
+                let target = noise(seed &+ 9) * width
+                let y = height - travel
+                let x = target - (y - flatY) * slope
+                // The maximum displacement is bounded by the sum of the wave amplitudes.
+                let excursion = (height * SkyLighting.horizon - flatY) * 0.98
+                if y <= flatY + excursion {
+                    let lifetime = 0.27 + 0.34 * depth
+                    let speed = rate * height
+                    guard y > flatY - excursion - lifetime * speed else { continue }
+                    let surface = water(x, flatY, time, false)
+                    if y <= surface.y {
+                        // Recover the crossing from the trajectory, independently of frame rate.
+                        var low = 0.0
+                        var high = min(travel, flatY + excursion - y)
+                        for _ in 0..<10 {
+                            let back = (low + high) * 0.5
+                            let past = water(x - slope * back, flatY, time - back / speed, false)
+                            if y + back > past.y { high = back } else { low = back }
                         }
+                        let age = high / speed
+                        guard age < lifetime else { continue }
+                        let hitX = x - slope * high
+                        let hit = water(hitX, flatY, time - age, true)
+                        guard hit.visible, hit.y >= 0, hit.y < height,
+                              hitX >= 0, hitX < width else { continue }
+                        drawImpact(x: hitX, flatY: flatY, age: age, lifetime: lifetime, time: time,
+                                   slope: slope, tilt: hit.tilt, depth: depth, seed: seed,
+                                   width: width, height: height, water: water)
+                        continue
                     }
-                    continue
+                    guard y >= surface.crest else { continue }
                 }
+                guard x >= 0, x < width, noise(i * 19 + 8) < statusFade(x: x / width, y: y / height) else { continue }
+                let mark = abs(slope) < 0.2 ? 11 : (slope > 0 ? 10 : 9)
+                add(depth > 0.35 ? mark : 1, x, y, tone: depth > 0.9 ? 3 : (depth > 0.5 ? 2 : 1))
+                if depth > 0.78 {
+                    let trail = fontSize * 0.85
+                    add(mark, x - trail * slope, y + trail, tone: 1)
+                }
+                continue
             }
+            let rate = 0.027 * (0.65 + depth * 0.9)
+            let y = wrap(noise(i * 31 + 27) - time * rate)
+            let x = wrap(noise(i * 47 + 9) + time * drift * rate / 0.027 * 0.35)
             guard noise(i * 19 + 8) < statusFade(x: x, y: y) else { continue }
-            let mark = snow ? (depth > 0.73 ? 8 : (depth > 0.35 ? 2 : 1)) : (depth > 0.35 ? 10 : 1)
+            let mark = depth > 0.73 ? 8 : (depth > 0.35 ? 2 : 1)
             add(mark, x * width, y * height, tone: depth > 0.9 ? 3 : (depth > 0.5 ? 2 : 1))
-            if !snow && depth > 0.78 {
-                add(10, x * width - fontSize * 0.4, y * height + fontSize * 0.8, tone: 1)
+        }
+    }
+
+    private func drawImpact(x: Double, flatY: Double, age: Double, lifetime: Double, time: Double,
+                            slope: Double, tilt: Double, depth: Double, seed: Int,
+                            width: Double, height: Double, water: WaterProbe) {
+        let center = water(x, flatY, time, false)
+        guard center.visible, center.y >= 0, center.y < height else { return }
+        let progress = age / lifetime
+        let perspective = 1 - flatY / (height * SkyLighting.horizon)
+        let impulse = min(1, max(-1, slope - tilt))
+        let size = (0.45 + depth) * (0.26 + perspective) * (0.8 + 0.4 * noise(seed))
+        let radius = fontSize * size * (0.24 + 1.65 * sqrt(progress))
+        let tone = progress < 0.24 && size > 0.65 ? 2 : (progress < 0.55 ? 1 : 0)
+        // A brief downwind splash followed by a foreshortened ring on the moving surface.
+        if progress < 0.32 && size > 0.6 {
+            let lift = fontSize * size * sin(.pi * progress / 0.32)
+            let splashX = x + impulse * lift
+            let splash = water(splashX, flatY, time, false)
+            if splash.visible && center.y + lift > splash.y {
+                add(3, splashX, center.y + lift, tone: tone)
             }
         }
+        let count = min(12, max(2, Int(size * 7)))
+        for k in 0..<count {
+            guard noise(seed &+ k &+ 81) > progress * progress else { continue }
+            let angle = Double(k) * 2 * .pi / Double(count) + noise(seed &+ 23) * .pi
+            let dx = radius * (cos(angle) + impulse * 0.38 * (1 - progress))
+            let row = flatY + radius * (0.09 + perspective * 0.27) * sin(angle)
+            let point = water(x + dx, row, time, false)
+            guard point.visible, point.y >= 0, point.y < height else { continue }
+            add(abs(cos(angle)) > 0.78 ? 2 : 4, x + dx, point.y, tone: tone)
+        }
+    }
+
+    static func rainSlope(wind: Double, depth: Double) -> Double {
+        // Horizontal points travelled per point fallen, independent of aspect ratio.
+        min(0.88, max(-0.88, wind / (39 + 18 * depth)))
     }
 }

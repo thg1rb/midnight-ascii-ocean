@@ -464,6 +464,52 @@ final class OceanRenderer {
     private var descent: CGFloat = 0
     private var batches: [GlyphBatch] = []
     private var occupied: [Bool] = []
+    // Maximum projected height of all nearer waves, including crests above the viewport.
+    private var foreground: [Double] = []
+
+    private func rainSurface(x: Double, flatY: Double, time: Double, timeOfHit: Double?, width: Double, height: Double,
+                             stepX: Double, stepY: Double) -> RainSurface {
+        let horizon = height * SkyLighting.horizon
+        let focal = height * SkyLighting.focalScale
+        let projection = (horizon - flatY) / 2.32
+        let z = focal / projection
+        let worldX = (x - width * 0.5) / projection
+        var elevation = 0.0
+        var tilt = 0.0
+        for (i, wave) in waves.enumerated() {
+            let gust = i >= 3 ? sin(time * 2.2 + Double(i)) * windMotion * 0.9 : 0
+            let angle = wave.kx * worldX + wave.kz * z + wave.phase - time * wave.frequency + gust
+            elevation += wave.amplitude * sin(angle)
+            tilt += wave.amplitude * wave.kx * cos(angle)
+        }
+        let column = Int(floor(x / stepX))
+        let index = Int(ceil((flatY + height * 0.20) / (stepY * 0.78)))
+        let y = flatY + elevation * waveHeight * projection
+        guard x >= 0, x < width, index >= 0, index < samplesPerColumn else {
+            return RainSurface(y: y, tilt: 0, crest: .infinity)
+        }
+        let start = column * samplesPerColumn
+        var crest = foreground[start + index]
+        // A crest can move between the collision and this frame. Reconstruct its
+        // silhouette only for the actual hit, never during the root search.
+        if let instant = timeOfHit {
+            var sine = SIMD8<Double>.zero
+            var cosine = SIMD8<Double>.zero
+            for i in waves.indices {
+                let gust = i >= 3 ? sin(instant * 2.2 + Double(i)) * windMotion * 0.9 : 0
+                let angle = -instant * waves[i].frequency + gust
+                sine[i] = sin(angle)
+                cosine[i] = cos(angle)
+            }
+            crest = -Double.infinity
+            for index in start..<(start + index) {
+                let g = grid[index]
+                let elevation = (g.sine * cosine + g.cosine * sine).sum() * waveHeight
+                crest = max(crest, g.flatY + elevation * g.projection)
+            }
+        }
+        return RainSurface(y: y, tilt: tilt * waveHeight, crest: crest)
+    }
     private var grid: [SampleGeometry] = []
     private var gridKey: GridKey?
     private var samplesPerColumn = 0
@@ -841,9 +887,14 @@ final class OceanRenderer {
         }
 
         let baseline = Double((CGFloat(stepY) - ascent - descent) / 2 + descent) - stepY * 0.5
+        let needsRain = [weather?.kind, previousScene?.kind].contains { $0 == .rain || $0 == .storm }
+        if needsRain && foreground.count != grid.count {
+            foreground = Array(repeating: 0, count: grid.count)
+        }
         // Near-to-far traversal resolves occlusion and builds glyph batches in one pass.
         for column in 0..<columns {
             let screenX = Double(column) * stepX
+            var crestY = -Double.infinity
             let start = column * samplesPerColumn
             for index in start..<(start + samplesPerColumn) {
                 let geometry = grid[index]
@@ -851,6 +902,10 @@ final class OceanRenderer {
                 let sine = geometry.sine * phaseCosine + geometry.cosine * phaseSine
                 let elevation = sine.sum() * waveHeight
                 let screenY = geometry.flatY + elevation * geometry.projection
+                if needsRain {
+                    foreground[index] = crestY
+                    crestY = max(crestY, screenY)
+                }
                 let row = Int(floor(screenY / stepY))
                 guard row >= 0, row < rows else { continue }
                 let cellIndex = row * columns + column
@@ -888,11 +943,14 @@ final class OceanRenderer {
             weatherArtwork.draw(in: context, width: width, height: height, time: time,
                                 weather: weather, brightness: settings.brightness, theme: settings.theme,
                                 cloudDensity: cloudsOnly ? density : nil,
-                                statusCenter: center, statusHalfWidth: halfWidth, dynamicSky: lighting != nil)
+                                statusCenter: center, statusHalfWidth: halfWidth, dynamicSky: lighting != nil) { x, flatY, instant, atImpact in
+                self.rainSurface(x: x, flatY: flatY, time: instant, timeOfHit: atImpact ? instant : nil, width: width, height: height,
+                                 stepX: stepX, stepY: stepY)
+            }
         }
         if density > 0 { drawLayer(weather ?? previousScene, opacity: 1, cloudsOnly: true) }
         if let old = previousScene, let next = weather, old.kind == next.kind, old.isDay == next.isDay {
-            let wind = old.windSpeed + (next.windSpeed - old.windSpeed) * mix
+            let wind = old.crosswind + (next.crosswind - old.crosswind) * mix
             let rain = old.precipitation + (next.precipitation - old.precipitation) * mix
             drawLayer(WeatherSnapshot(temperature: next.temperature, windSpeed: wind, cloudCover: cover,
                                       precipitation: rain, code: next.code, isDay: next.isDay), opacity: 1)

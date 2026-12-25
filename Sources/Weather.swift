@@ -67,6 +67,13 @@ struct WeatherSnapshot: Codable, Equatable, Sendable {
     let precipitation: Double
     let code: Int
     let isDay: Bool
+    var windDirection: Double? = nil
+
+    // Meteorological bearings describe where the wind comes from. Screen right is east.
+    var crosswind: Double {
+        guard let windDirection else { return windSpeed }
+        return -windSpeed * sin(windDirection * .pi / 180)
+    }
 
     var kind: WeatherKind {
         switch code {
@@ -128,6 +135,7 @@ enum WeatherAPI {
         struct Current: Decodable, Sendable {
             let temperature_2m: Double
             let wind_speed_10m: Double
+            let wind_direction_10m: Double?
             let cloud_cover: Double
             let precipitation: Double
             let weather_code: Int
@@ -136,7 +144,7 @@ enum WeatherAPI {
             var snapshot: WeatherSnapshot {
                 WeatherSnapshot(temperature: temperature_2m, windSpeed: wind_speed_10m,
                                 cloudCover: cloud_cover, precipitation: precipitation,
-                                code: weather_code, isDay: is_day == 1)
+                                code: weather_code, isDay: is_day == 1, windDirection: wind_direction_10m)
             }
         }
     }
@@ -169,7 +177,7 @@ enum WeatherAPI {
         components.queryItems = [
             URLQueryItem(name: "latitude", value: String(location.latitude)),
             URLQueryItem(name: "longitude", value: String(location.longitude)),
-            URLQueryItem(name: "current", value: "temperature_2m,wind_speed_10m,cloud_cover,precipitation,weather_code,is_day"),
+            URLQueryItem(name: "current", value: "temperature_2m,wind_speed_10m,wind_direction_10m,cloud_cover,precipitation,weather_code,is_day"),
             URLQueryItem(name: "forecast_days", value: "1")
         ]
         return request(components.url!, type: ForecastResponse.self) { result in

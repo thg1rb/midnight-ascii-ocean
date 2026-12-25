@@ -4,6 +4,17 @@ import CoreGraphics
 @main
 struct WeatherAndSyncTest {
     static func main() throws {
+        try checkRainVisibility()
+        var shower = OceanAtmosphere.rain.snapshot!
+        let offlineSlope = WeatherArtwork.rainSlope(wind: shower.crosswind, depth: 0.5)
+        precondition(offlineSlope > 0 && offlineSlope < 0.88)
+        shower.windDirection = 90
+        precondition(WeatherArtwork.rainSlope(wind: shower.crosswind, depth: 0.5) == -offlineSlope)
+        shower.windDirection = 270
+        precondition(WeatherArtwork.rainSlope(wind: shower.crosswind, depth: 0.5) == offlineSlope)
+        shower.windDirection = 0
+        precondition(WeatherArtwork.rainSlope(wind: shower.crosswind, depth: 0.5) == 0)
+        precondition(WeatherArtwork.rainSlope(wind: 150, depth: 0) == 0.88)
         for x in [0.17, 0.83] {
             precondition(WeatherArtwork.moonTransmission(x: x, time: 0, cover: 0) == 1)
             let dim = WeatherArtwork.moonTransmission(x: x, time: 0, cover: 80)
@@ -183,6 +194,32 @@ struct WeatherAndSyncTest {
         OceanRenderer(batteryReader: { nil }).draw(in: context, bounds: CGRect(x: 0, y: 0, width: width, height: height),
                                                     time: time, settings: settings, weather: weather, date: date, showStatus: showStatus)
         return Data(bytes: context.data!, count: width * height * 4)
+    }
+
+    private static func checkRainVisibility() throws {
+        let width = 640, height = 400
+        let storm = OceanAtmosphere.storm.snapshot!
+        let artwork = WeatherArtwork()
+        func frame(hiddenAtHit: Bool, hiddenNow: Bool, tilt: Double = 0) -> Data {
+            let ctx = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                bytesPerRow: width * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+            var hits = 0
+            artwork.draw(in: ctx, width: Double(width), height: Double(height), time: 7.5,
+                         weather: storm, brightness: 1, theme: .midnight) { _, flatY, _, atHit in
+                if atHit { hits += 1 }
+                let hidden = atHit ? hiddenAtHit : hiddenNow
+                return RainSurface(y: flatY, tilt: tilt, crest: hidden ? flatY + 0.1 : -1)
+            }
+            precondition(hits > 0)
+            return Data(bytes: ctx.data!, count: width * height * 4)
+        }
+        let visible = frame(hiddenAtHit: false, hiddenNow: false)
+        let blocked = frame(hiddenAtHit: true, hiddenNow: false)
+        precondition(visible != blocked, "Visible hits should produce ripples")
+        precondition(blocked == frame(hiddenAtHit: false, hiddenNow: true),
+                     "A nearer crest must hide the ripple even after a visible hit")
+        precondition(visible != frame(hiddenAtHit: false, hiddenNow: false, tilt: 0.9))
     }
 
     private static func liveWeatherCheck() throws {
