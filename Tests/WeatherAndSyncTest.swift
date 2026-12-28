@@ -4,6 +4,7 @@ import CoreGraphics
 @main
 struct WeatherAndSyncTest {
     static func main() throws {
+        checkChristmasOverlay()
         try checkFestivalCalendar()
         try checkRainVisibility()
         var shower = OceanAtmosphere.rain.snapshot!
@@ -310,6 +311,72 @@ struct WeatherAndSyncTest {
 }
 
 extension WeatherAndSyncTest {
+    // Hold wall time and animation phase fixed. Compare with the ordinary
+    // display at that same instant, including the pixels between HUD glyphs.
+    private static func checkChristmasOverlay() {
+        let width = 790, height = 500
+        var settings = OceanSettings.standard
+        settings.events.automatic = false
+        settings.showClock = true
+        settings.showBattery = true
+        settings.sky = .classic
+        let date = Date(timeIntervalSince1970: 1_700_000_000)
+        let bounds = CGRect(x: 0, y: 0, width: width, height: height)
+        let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                bytesPerRow: width * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+        let renderer = OceanRenderer(batteryReader: { BatteryStatus(percentage: 77, state: .charging) })
+        func snapshot(_ second: Double? = nil, status: Bool = true) -> Data {
+            renderer.draw(in: context, bounds: bounds, time: 4, settings: settings, date: date,
+                          showStatus: status, previewEvent: second.map { OceanEvent.christmas.preview(at: $0) })
+            return Data(bytes: context.data!, count: width * height * 4)
+        }
+        for position in ClockPosition.allCases {
+            settings.clock.position = position
+            settings.clock.date = position != .center
+            let background = snapshot(status: false)
+            let ordinary = snapshot()
+            // Locate the real status block via a render without status. Do not
+            // duplicate the layout formula being tested.
+            var left = width, right = 0, first = height, last = 0
+            for row in 0..<(height / 4) {
+                for col in 0..<width {
+                    let i = (row * width + col) * 4
+                    if ordinary[i] != background[i] || ordinary[i + 1] != background[i + 1] ||
+                        ordinary[i + 2] != background[i + 2] {
+                        first = min(first, row)
+                        last = max(last, row)
+                        left = min(left, col)
+                        right = max(right, col)
+                    }
+                }
+            }
+            precondition(right > left && last - first > 14)
+            for t in [0.0, 3.0, 5.0, 7.25, 9.0, 10.5, 12.5, 14.5, 16.0, 17.75] {
+                let flying = snapshot(t)
+                for row in first...last {
+                    let start = (row * width + left) * 4
+                    let end = (row * width + right + 1) * 4
+                    precondition(flying[start..<end] == ordinary[start..<end],
+                                 "Christmas artwork moved or covered the clock/battery at \(t)")
+                }
+            }
+            precondition(snapshot(0) == ordinary && snapshot(18) == ordinary)
+        }
+        settings.clock.position = .center
+        // Adding the clock must not change the flight projection on the left.
+        let unobscured = snapshot(5, status: false)
+        let pass = snapshot(5)
+        for row in 0..<(height / 4) {
+            let start = row * width * 4
+            let end = start + (width / 4) * 4
+            precondition(pass[start..<end] == unobscured[start..<end])
+        }
+        precondition(pass != snapshot(9) && pass == snapshot(5))
+        precondition(snapshot(10, status: false) != snapshot(10))
+        print("PASS: Christmas never moves or paints over the clock, date or battery")
+    }
+
     private static func checkFestivalCalendar() throws {
         let zone = TimeZone(identifier: "Asia/Bangkok")!
         var calendar = Calendar(identifier: .gregorian)

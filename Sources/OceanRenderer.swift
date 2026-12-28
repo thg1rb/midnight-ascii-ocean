@@ -959,10 +959,13 @@ final class OceanRenderer {
             batches[i].positions.removeAll(keepingCapacity: true)
         }
 
+        let status = hasStatus ? statusLayout(width: width, height: height, settings: settings, weather: liveWeather,
+                                               baseSize: baseSize, clockSize: clockSize, center: center, lighting: lighting) : nil
         let fireworks = event?.art == .fireworks
         if let event {
             eventArtwork.prepare(event, width: width, height: height, brightness: settings.brightness,
-                                 statusCenter: center, statusHalfWidth: halfWidth, lighting: lighting, crosswind: lateralWind)
+                                 statusCenter: center, statusHalfWidth: halfWidth, lighting: lighting, crosswind: lateralWind,
+                                 statusArea: status?.area ?? .null)
         }
         let foamStrength = settings.foamAmount * windMotion
         let baseline = Double((CGFloat(stepY) - ascent - descent) / 2 + descent) - stepY * 0.5
@@ -1062,9 +1065,9 @@ final class OceanRenderer {
             drawLayer(weather, opacity: mix)
         }
         if event != nil { eventArtwork.draw(in: context, reflections: false) }
-        guard hasStatus else { return }
+        guard let status else { return }
         drawStatus(in: context, width: width, height: height, settings: settings, weather: liveWeather,
-                   date: date, baseSize: baseSize, clockSize: clockSize, center: center, lighting: lighting, flight: event?.art == .sleigh ? event?.seconds : nil)
+                   date: date, baseSize: baseSize, clockSize: clockSize, center: center, layout: status)
     }
 
     private func refreshBattery(_ enabled: Bool) {
@@ -1091,9 +1094,16 @@ final class OceanRenderer {
         }
     }
 
-    private func drawStatus(in context: CGContext, width: Double, height: Double,
-                            settings: OceanSettings, weather: WeatherSnapshot?, date: Date,
-                            baseSize: Double, clockSize: Double, center: Double, lighting: SkyLighting?, flight: Double?) {
+    // The overlay owns its geometry. Artwork can read its footprint, never move it.
+    private struct StatusLayout {
+        let top, batterySize, labelSize, dateSize, gap: Double
+        let showDate: Bool
+        let area: CGRect
+    }
+
+    private func statusLayout(width: Double, height: Double, settings: OceanSettings,
+                              weather: WeatherSnapshot?, baseSize: Double, clockSize: Double,
+                              center: Double, lighting: SkyLighting?) -> StatusLayout {
         let clock = settings.clock
         let hasBattery = battery != nil
         let batterySize = max(4.5, min(15, baseSize * 0.32))
@@ -1103,8 +1113,7 @@ final class OceanRenderer {
         let showDate = settings.showClock && clock.date
         let rowHeights = [settings.showClock ? clockSize * 1.18 : 0, showDate ? dateSize * 1.2 : 0,
                           hasBattery ? batterySize * 1.25 : 0, weather != nil ? labelSize * 1.25 : 0].filter { $0 > 0 }
-        guard !rowHeights.isEmpty else { return }
-        let total = rowHeights.reduce(0, +) + gap * Double(rowHeights.count - 1)
+        let total = rowHeights.reduce(0, +) + gap * Double(max(0, rowHeights.count - 1))
         // Allocate one compact block above the waves; all rows share the selected center.
         var top = min(height * 0.967, height * 0.865 + total / 2)
         if let lighting, lighting.moonlight > 0 {
@@ -1113,11 +1122,21 @@ final class OceanRenderer {
             let t = min(1, max(0, (0.16 - gap) / 0.10))
             top -= max(0, top - height * (lighting.moonY - 0.052)) * t * t * (3 - 2 * t) * min(1, lighting.moonlight / 0.04)
         }
-        if let flight {
-            // Keep the flight corridor clear without shifting the clock horizontally.
-            let t = min(1, max(0, min(flight, 18 - flight) / 2))
-            top += max(0, min(height * 0.967, height * 0.837 + total) - top) * t * t * (3 - 2 * t)
-        }
+        let half = max(settings.showClock ? clockSize * 3.6 + 8 : 0,
+                       hasBattery ? batterySize * 8 : 0, weather != nil ? labelSize * 12 : 0)
+        let area = CGRect(x: width * center - half, y: top - total, width: half * 2, height: total)
+        return StatusLayout(top: top, batterySize: batterySize, labelSize: labelSize, dateSize: dateSize,
+                            gap: gap, showDate: showDate, area: area)
+    }
+
+    private func drawStatus(in context: CGContext, width: Double, height: Double,
+                            settings: OceanSettings, weather: WeatherSnapshot?, date: Date,
+                            baseSize: Double, clockSize: Double, center: Double, layout: StatusLayout) {
+        let clock = settings.clock
+        let batterySize = layout.batterySize, labelSize = layout.labelSize
+        let dateSize = layout.dateSize, showDate = layout.showDate
+        let gap = layout.gap
+        var top = layout.top
         func rowY(_ rowHeight: Double) -> Double {
             let y = top - rowHeight / 2
             top -= rowHeight + gap
