@@ -10,7 +10,7 @@ on:
         description: 'Version to build (an existing tag when publishing)'
         required: true
         type: string
-        default: 'v1.9.0'
+        default: 'v2.0.0'
       publish:
         description: 'Publish or verify the release for the existing version tag'
         required: true
@@ -59,7 +59,7 @@ jobs:
         timeout-minutes: 10
         run: |
           mkdir -p build
-          xcrun swiftc -O Sources/Weather.swift Sources/WeatherArtwork.swift Sources/OceanRenderer.swift Tests/RenderPreview.swift \
+          xcrun swiftc -O Sources/Weather.swift Sources/OceanEvents.swift Sources/WeatherArtwork.swift Sources/OceanRenderer.swift Tests/RenderPreview.swift \
             -framework AppKit -framework CoreText -framework IOKit \
             -o build/render-preview
           build/render-preview build/preview.png 640 400 1 1 clock 12h charging rain
@@ -68,7 +68,11 @@ jobs:
           test -s build/sky-clock-preview.png
           build/render-preview build/moonlight-preview.png 640 400 1 1 clock 24h none none midnight classic night
           test -s build/moonlight-preview.png
-          xcrun swiftc -O Sources/Weather.swift Sources/WeatherArtwork.swift Sources/OceanRenderer.swift Tests/WeatherAndSyncTest.swift \
+          OCEAN_PREVIEW_EVENT=christmas OCEAN_PREVIEW_SECOND=9 build/render-preview build/christmas.png 960 600 1 1 clock 24h none
+          OCEAN_PREVIEW_EVENT=new-year OCEAN_PREVIEW_SECOND=6.2 build/render-preview build/new-year.png 960 600 1 1 clock 24h none
+          test -s build/christmas.png
+          test -s build/new-year.png
+          xcrun swiftc -O Sources/Weather.swift Sources/OceanEvents.swift Sources/WeatherArtwork.swift Sources/OceanRenderer.swift Tests/WeatherAndSyncTest.swift \
             -framework AppKit -framework CoreText -framework IOKit \
             -o build/weather-sync-test
           build/weather-sync-test

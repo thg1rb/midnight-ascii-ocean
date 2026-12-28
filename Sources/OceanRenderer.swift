@@ -259,6 +259,7 @@ struct ClockCustomization: Codable, Equatable {
 struct OceanSettings: Equatable, Codable {
     var speed: Double = 0.72
     var glyphSize: Double = 1.0
+    var events = EventPreferences()
     var rainAmount: Double = 1.0
     var foamAmount: Double = 1.0
     var reflectionAmount: Double = 1.0
@@ -279,7 +280,7 @@ struct OceanSettings: Equatable, Codable {
 
     // Older settings records do not have the clock format or battery fields.
     private enum CodingKeys: String, CodingKey {
-        case rainAmount
+        case events, rainAmount
         case foamAmount
         case reflectionAmount
         case speed, glyphSize, brightness, showClock, useTwelveHourClock, showBattery
@@ -287,7 +288,7 @@ struct OceanSettings: Equatable, Codable {
     }
 
     init(speed: Double = 0.72, glyphSize: Double = 1.0, brightness: Double = 1.0,
-         rainAmount: Double = 1,
+         events: EventPreferences = EventPreferences(), rainAmount: Double = 1,
          foamAmount: Double = 1,
          reflectionAmount: Double = 1,
          showClock: Bool = false, useTwelveHourClock: Bool = false, showBattery: Bool = true,
@@ -297,6 +298,7 @@ struct OceanSettings: Equatable, Codable {
          sky: SkyMode = .classic, clock: ClockCustomization = ClockCustomization()) {
         self.speed = speed
         self.glyphSize = glyphSize
+        self.events = events
         self.rainAmount = rainAmount
         self.foamAmount = foamAmount
         self.reflectionAmount = reflectionAmount
@@ -321,6 +323,7 @@ struct OceanSettings: Equatable, Codable {
             speed: try container.decodeIfPresent(Double.self, forKey: .speed) ?? 0.72,
             glyphSize: try container.decodeIfPresent(Double.self, forKey: .glyphSize) ?? 1.0,
             brightness: try container.decodeIfPresent(Double.self, forKey: .brightness) ?? 1.0,
+            events: try container.decodeIfPresent(EventPreferences.self, forKey: .events) ?? .legacy,
             rainAmount: try container.decodeIfPresent(Double.self, forKey: .rainAmount) ?? 1,
             foamAmount: try container.decodeIfPresent(Double.self, forKey: .foamAmount) ?? 1,
             reflectionAmount: try container.decodeIfPresent(Double.self, forKey: .reflectionAmount) ?? 1,
@@ -359,6 +362,7 @@ struct OceanSettings: Equatable, Codable {
             speed: clamp(speed, Self.speedRange, Self.standard.speed),
             glyphSize: clamp(glyphSize, Self.glyphSizeRange, Self.standard.glyphSize),
             brightness: clamp(brightness, Self.brightnessRange, Self.standard.brightness),
+            events: events,
             rainAmount: clamp(rainAmount, 0...1.5, 1),
             foamAmount: clamp(foamAmount, 0...1.5, 1),
             reflectionAmount: clamp(reflectionAmount, 0...1.5, 1),
@@ -547,6 +551,8 @@ final class OceanRenderer {
     private var waveKX = SIMD8<Double>.zero
     private var waveKZ = SIMD8<Double>.zero
     private let weatherArtwork = WeatherArtwork()
+    private var timeline = EventTimeline()
+    private lazy var eventArtwork = EventArtwork()
     private var cloudOpacity = 0.0
     private var previousScene: WeatherSnapshot?
     private var currentScene: WeatherSnapshot?
@@ -830,7 +836,7 @@ final class OceanRenderer {
     }
 
     func draw(in context: CGContext, bounds: CGRect, time: Double, settings: OceanSettings, weather: WeatherSnapshot? = nil, transitionWeather: Bool = true, date: Date = Date(),
-              previewLighting: SkyLighting? = nil, showStatus: Bool = true) {
+              previewLighting: SkyLighting? = nil, showStatus: Bool = true, previewEvent: FestivalFrame? = nil) {
         guard bounds.width > 1, bounds.height > 1 else { return }
         let settings = settings.validated()
         let liveWeather = weather
@@ -859,6 +865,7 @@ final class OceanRenderer {
         let clockSize = min(baseSize * settings.clock.size, height * 0.085)
         let center = settings.showClock ? settings.clock.position.anchor(width: width, clockSize: clockSize) : 0.5
         let halfWidth = hasStatus ? min(0.45, max(0.13, (clockSize * 3.6 + 8) / width)) : -1
+        let event = previewEvent ?? timeline.frame(at: date, preferences: settings.events)
         let lighting = previewLighting ?? settings.sky.lighting(at: date)
         let solarX = lighting?.sunX ?? 0.5
         let moonX = lighting?.moonX ?? 0.5
@@ -952,6 +959,11 @@ final class OceanRenderer {
             batches[i].positions.removeAll(keepingCapacity: true)
         }
 
+        let fireworks = event?.art == .fireworks
+        if let event {
+            eventArtwork.prepare(event, width: width, height: height, brightness: settings.brightness,
+                                 statusCenter: center, statusHalfWidth: halfWidth, lighting: lighting, crosswind: lateralWind)
+        }
         let foamStrength = settings.foamAmount * windMotion
         let baseline = Double((CGFloat(stepY) - ascent - descent) / 2 + descent) - stepY * 0.5
         let needsRain = settings.rainAmount > 0 && [weather?.kind, previousScene?.kind].contains {
@@ -997,6 +1009,10 @@ final class OceanRenderer {
                 }
                 guard cell.glyph != 0 else { continue }
                 let shade = max(1, cell.shade)
+                if fireworks {
+                    eventArtwork.reflect(glyph: glyphs[cell.glyph], x: screenX, y: screenY, baseline: baseline,
+                                         dx: sample.dx, dz: sample.dz, strength: settings.reflectionAmount)
+                }
                 batches[shade].glyphs.append(glyphs[cell.glyph])
                 batches[shade].positions.append(CGPoint(x: screenX, y: screenY + baseline))
             }
@@ -1013,6 +1029,7 @@ final class OceanRenderer {
 
         context.restoreGState()
 
+        if fireworks { eventArtwork.draw(in: context, reflections: true) }
         if let lighting {
             weatherArtwork.drawSky(in: context, width: width, height: height, time: time,
                                    lighting: lighting, cloudCover: cover, brightness: settings.brightness,
@@ -1044,9 +1061,10 @@ final class OceanRenderer {
             drawLayer(previousScene, opacity: 1 - mix)
             drawLayer(weather, opacity: mix)
         }
+        if event != nil { eventArtwork.draw(in: context, reflections: false) }
         guard hasStatus else { return }
         drawStatus(in: context, width: width, height: height, settings: settings, weather: liveWeather,
-                   date: date, baseSize: baseSize, clockSize: clockSize, center: center, lighting: lighting)
+                   date: date, baseSize: baseSize, clockSize: clockSize, center: center, lighting: lighting, flight: event?.art == .sleigh ? event?.seconds : nil)
     }
 
     private func refreshBattery(_ enabled: Bool) {
@@ -1075,7 +1093,7 @@ final class OceanRenderer {
 
     private func drawStatus(in context: CGContext, width: Double, height: Double,
                             settings: OceanSettings, weather: WeatherSnapshot?, date: Date,
-                            baseSize: Double, clockSize: Double, center: Double, lighting: SkyLighting?) {
+                            baseSize: Double, clockSize: Double, center: Double, lighting: SkyLighting?, flight: Double?) {
         let clock = settings.clock
         let hasBattery = battery != nil
         let batterySize = max(4.5, min(15, baseSize * 0.32))
@@ -1094,6 +1112,11 @@ final class OceanRenderer {
             let gap = abs(lighting.moonX - center) - (clockSize * 3.6 + 8) / width
             let t = min(1, max(0, (0.16 - gap) / 0.10))
             top -= max(0, top - height * (lighting.moonY - 0.052)) * t * t * (3 - 2 * t) * min(1, lighting.moonlight / 0.04)
+        }
+        if let flight {
+            // Keep the flight corridor clear without shifting the clock horizontally.
+            let t = min(1, max(0, min(flight, 18 - flight) / 2))
+            top += max(0, min(height * 0.967, height * 0.837 + total) - top) * t * t * (3 - 2 * t)
         }
         func rowY(_ rowHeight: Double) -> Double {
             let y = top - rowHeight / 2

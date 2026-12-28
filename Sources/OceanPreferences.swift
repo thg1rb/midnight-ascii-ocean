@@ -69,11 +69,18 @@ enum OceanPreferences {
             return latest.settings.validated()
         }
 
+        // Registered defaults also exist on a clean install. Only persisted
+        // legacy keys or a previous settings record indicate an upgrade.
         guard let defaults else { return .standard }
+        let domain = defaults.persistentDomain(forName: identifier) ?? [:]
+        let oldKeys = ["waveSpeed", "characterSize", "brightness", "showClock", "showBattery", "useTwelveHourClock"]
+        let upgrading = oldKeys.contains { domain[$0] != nil } || defaults.data(forKey: recordKey) != nil ||
+            FileManager.default.fileExists(atPath: sharedURL.path)
         return OceanSettings(
             speed: defaults.double(forKey: "waveSpeed"),
             glyphSize: defaults.double(forKey: "characterSize"),
             brightness: defaults.double(forKey: "brightness"),
+            events: upgrading ? .legacy : EventPreferences(),
             showClock: defaults.bool(forKey: "showClock"),
             useTwelveHourClock: defaults.bool(forKey: "useTwelveHourClock"),
             showBattery: defaults.bool(forKey: "showBattery")
@@ -128,6 +135,18 @@ final class OceanPreviewView: NSView {
     private var lastTick = 0.0
     private var lastWeatherCheck = 0.0
     private var phase = 7.2
+    private var previewTimeline = EventTimeline()
+    private var rehearsal: OceanEvent?
+    private var rehearsalTime = 0.0
+    var playbackChanged: ((Double?) -> Void)?
+
+    func rehearse(_ scene: OceanEvent?, at seconds: Double = 0) {
+        rehearsal = scene
+        rehearsalTime = min(OceanEvent.previewLength, max(0, seconds))
+        playbackChanged?(scene == nil ? nil : rehearsalTime)
+        updateStatus()
+        needsDisplay = true
+    }
     private(set) var paused = false
     var statusChanged: ((String) -> Void)?
     private var lastStatus = ""
@@ -237,7 +256,18 @@ final class OceanPreviewView: NSView {
 
     private func tick() {
         let now = ProcessInfo.processInfo.systemUptime
-        phase += min(0.1, max(0, now - lastTick)) * settings.speed
+        let delta = min(0.1, max(0, now - lastTick))
+        phase += delta * settings.speed
+        if rehearsal != nil {
+            let previousSecond = Int(rehearsalTime)
+            rehearsalTime += max(0, now - lastTick)
+            if rehearsalTime >= OceanEvent.previewLength {
+                rehearse(nil)
+            } else {
+                playbackChanged?(rehearsalTime)
+                if Int(rehearsalTime) != previousSecond { updateStatus() }
+            }
+        }
         lastTick = now
         if now - lastWeatherCheck >= 1 {
             refreshWeather()
@@ -271,7 +301,14 @@ final class OceanPreviewView: NSView {
             status = "\(settings.theme.title) · \(settings.atmosphere.title)"
         }
         let sky = (draftLight ?? settings.sky.lighting(at: frozenDate ?? Date())).map { " · \($0.title)" } ?? ""
-        let text = paused ? "Paused — \(status)\(sky)" : status + sky
+        let text: String
+        if let rehearsal {
+            let local = (rehearsal.hour * 3600 + Int(floor(rehearsalTime + rehearsal.previewStart)) + 86400) % 86400
+            let mock = String(format: "%02d:%02d:%02d", local / 3600, local / 60 % 60, local % 60)
+            text = "Preview · " + rehearsal.name + " · " + mock + (paused ? " · Paused" : "")
+        } else {
+            text = paused ? "Paused — \(status)\(sky)" : status + sky
+        }
         if text != lastStatus {
             lastStatus = text
             statusChanged?(text)
@@ -289,8 +326,21 @@ final class OceanPreviewView: NSView {
             draft.dynamicWeather = false
             draft.atmosphere = simulatedWeather
         }
+        // Simulated dates never select a real holiday or enter the saved record.
+        let scene = rehearsal?.preview(at: rehearsalTime)
+        draft.events.automatic = false
+        let actual = scene == nil ? previewTimeline.frame(at: now, preferences: settings.events) : nil
+        var shownDate = date
+        if let rehearsal {
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = .autoupdatingCurrent
+            let year = calendar.component(.year, from: now)
+            let parts = DateComponents(year: rehearsal.year ?? year, month: rehearsal.month,
+                                       day: rehearsal.day, hour: rehearsal.hour)
+            if let start = calendar.date(from: parts) { shownDate = start.addingTimeInterval(rehearsalTime + rehearsal.previewStart) }
+        }
         renderer.draw(in: context, bounds: bounds, time: phase, settings: draft, weather: simulatedWeather == nil ? weather : nil,
-                      transitionWeather: false, date: date, previewLighting: draftLight)
+                      transitionWeather: false, date: shownDate, previewLighting: draftLight, previewEvent: scene ?? actual)
     }
 
     deinit { timer?.invalidate() }
@@ -331,7 +381,14 @@ final class OceanOptionsController: NSObject, NSWindowDelegate {
     private let searchButton = NSButton(title: "Search", target: nil, action: nil)
     private let locationPopup = NSPopUpButton()
     private let weatherStatus = NSTextField(labelWithString: "")
-    private let sectionSelector = NSSegmentedControl(labels: ["Appearance", "Sky", "Clock", "Displays", "Power", "Effects"],
+    private let eventMode = NSPopUpButton()
+    private let eventPicker = NSPopUpButton()
+    private var eventSwitches: [NSButton] = []
+    private var disabledEvents = Set<String>()
+    private let eventSlider = NSSlider(value: 0, minValue: 0, maxValue: OceanEvent.previewLength - 0.01, target: nil, action: nil)
+    private let stopEvent = NSButton(title: "Stop", target: nil, action: nil)
+    private let eventTime = NSTextField(labelWithString: "00:00")
+    private let sectionSelector = NSSegmentedControl(labels: ["Appearance", "Sky", "Clock", "Displays", "Power", "Effects", "Events"],
                                                       trackingMode: .selectOne, target: nil, action: nil)
     private var sections: [NSView] = []
     private var locations: [WeatherLocation] = []
@@ -378,6 +435,7 @@ final class OceanOptionsController: NSObject, NSWindowDelegate {
     }
 
     func reload() {
+        preview.rehearse(nil)
         if preview.paused { togglePreview() }
         weatherDraft.selectItem(at: 0)
         preview.setPreviewWeather(nil)
@@ -603,12 +661,13 @@ final class OceanOptionsController: NSObject, NSWindowDelegate {
             detail("Try Rain or Thunderstorm in Preview weather. Stronger winds create more foam. Reflections follow the sun and moon in Dynamic Sky."),
             resetEffects
         ], spacing: 14)
-        sections = [appearance, weather, clock, displays, performance, effects]
+        sections = [appearance, weather, clock, displays, performance, effects, eventSection()]
 
         sectionSelector.target = self
         sectionSelector.action = #selector(sectionChanged)
         sectionSelector.segmentStyle = .rounded
-        sectionSelector.segmentDistribution = .fillEqually
+        sectionSelector.segmentDistribution = .fillProportionally
+        sectionSelector.font = .systemFont(ofSize: 12)
         sectionSelector.setAccessibilityLabel("Settings section")
         sectionSelector.selectedSegment = 0
         let sectionHost = NSView()
@@ -663,6 +722,7 @@ final class OceanOptionsController: NSObject, NSWindowDelegate {
             speed: speedSlider.doubleValue,
             glyphSize: sizeSlider.doubleValue,
             brightness: brightnessSlider.doubleValue,
+            events: EventPreferences(automatic: eventMode.indexOfSelectedItem == 0, disabled: disabledEvents),
             rainAmount: rainSlider.doubleValue,
             foamAmount: foamSlider.doubleValue,
             reflectionAmount: reflectionSlider.doubleValue,
@@ -708,6 +768,11 @@ final class OceanOptionsController: NSObject, NSWindowDelegate {
     private func setControls(_ settings: OceanSettings) {
         speedSlider.doubleValue = settings.speed
         sizeSlider.doubleValue = settings.glyphSize
+        eventMode.selectItem(at: settings.events.automatic ? 0 : 1)
+        disabledEvents = settings.events.disabled
+        for (rule, button) in zip(OceanEvent.catalog, eventSwitches) {
+            button.state = disabledEvents.contains(rule.id) ? .off : .on
+        }
         rainSlider.doubleValue = settings.rainAmount
         foamSlider.doubleValue = settings.foamAmount
         reflectionSlider.doubleValue = settings.reflectionAmount
@@ -737,7 +802,72 @@ final class OceanOptionsController: NSObject, NSWindowDelegate {
         controlChanged()
     }
 
+    private func eventSection() -> NSStackView {
+        eventMode.addItems(withTitles: ["Automatic", "Off"])
+        eventMode.setAccessibilityLabel("Event schedule")
+        eventMode.toolTip = "Automatic follows local time. Off keeps only the ocean and sky."
+        eventMode.target = self
+        eventMode.action = #selector(controlChanged)
+        var rows: [NSView] = [labeledRow("Schedule", eventMode),
+                              detail("Local time on this Mac · Sky time affects only the preview.")]
+        for rule in OceanEvent.catalog {
+            let toggle = NSButton(checkboxWithTitle: rule.name, target: self, action: #selector(controlChanged))
+            toggle.identifier = .init("event-" + rule.id)
+            eventSwitches.append(toggle)
+            let hours = NSTextField(labelWithString: rule.schedule)
+            hours.font = .monospacedDigitSystemFont(ofSize: 11.5, weight: .regular)
+            hours.textColor = .secondaryLabelColor
+            let row = NSStackView(views: [toggle, NSView(), hours])
+            row.alignment = .centerY
+            rows.append(row)
+            rows.append(detail(rule.description))
+        }
+        eventPicker.addItems(withTitles: OceanEvent.catalog.map(\.name))
+        eventPicker.setAccessibilityLabel("Event preview")
+        eventPicker.target = self
+        eventPicker.action = #selector(endEvent)
+        let play = NSButton(title: "Play Event", target: self, action: #selector(playEvent))
+        play.image = NSImage(systemSymbolName: "play.fill", accessibilityDescription: nil)
+        play.imagePosition = .imageLeading
+        play.contentTintColor = .controlAccentColor
+        eventPicker.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        eventSlider.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        stopEvent.target = self
+        stopEvent.action = #selector(endEvent)
+        stopEvent.isEnabled = false
+        eventSlider.identifier = .init("event-timeline")
+        eventSlider.setAccessibilityLabel("Event timeline")
+        eventSlider.isContinuous = true
+        eventSlider.target = self
+        eventSlider.action = #selector(scrubEvent)
+        eventTime.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+        eventTime.widthAnchor.constraint(equalToConstant: 48).isActive = true
+        preview.playbackChanged = { [weak self] seconds in
+            guard let self else { return }
+            self.stopEvent.isEnabled = seconds != nil
+            self.eventSlider.doubleValue = seconds ?? 0
+            self.eventTime.stringValue = String(format: "00:%02d", Int(seconds ?? 0))
+            self.eventSlider.setAccessibilityValueDescription(self.eventTime.stringValue)
+        }
+        rows += [separator(), NSStackView(views: [eventPicker, play, stopEvent]),
+                 NSStackView(views: [eventSlider, eventTime]),
+                 detail("Try a 20-second preview even when events are off. New Year reaches midnight at 00:05. Pause to inspect a frame.")]
+        return vertical(rows, spacing: 10)
+    }
+
+    @objc private func playEvent() {
+        if preview.paused { togglePreview() }
+        preview.rehearse(OceanEvent.catalog[eventPicker.indexOfSelectedItem])
+    }
+
+    @objc private func scrubEvent() {
+        preview.rehearse(OceanEvent.catalog[eventPicker.indexOfSelectedItem], at: eventSlider.doubleValue)
+    }
+
+    @objc private func endEvent() { preview.rehearse(nil) }
+
     @objc private func sectionChanged() {
+        if sectionSelector.selectedSegment != sections.count - 1 { preview.rehearse(nil) }
         for (index, section) in sections.enumerated() {
             section.isHidden = index != sectionSelector.selectedSegment
         }
@@ -751,6 +881,10 @@ final class OceanOptionsController: NSObject, NSWindowDelegate {
     }
 
     @objc private func controlChanged() {
+        for (rule, button) in zip(OceanEvent.catalog, eventSwitches) {
+            button.isEnabled = eventMode.indexOfSelectedItem == 0
+            if button.state == .on { disabledEvents.remove(rule.id) } else { disabledEvents.insert(rule.id) }
+        }
         rainValue.stringValue = String(format: "%.0f%%", rainSlider.doubleValue * 100)
         foamValue.stringValue = String(format: "%.0f%%", foamSlider.doubleValue * 100)
         reflectionValue.stringValue = String(format: "%.0f%%", reflectionSlider.doubleValue * 100)
@@ -861,6 +995,7 @@ final class OceanOptionsController: NSObject, NSWindowDelegate {
     }
 
     @objc private func resetDefaults() {
+        preview.rehearse(nil)
         weatherDraft.selectItem(at: 0)
         simulateWeather()
         resetPreviewTime()

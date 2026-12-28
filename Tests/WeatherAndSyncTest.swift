@@ -4,6 +4,7 @@ import CoreGraphics
 @main
 struct WeatherAndSyncTest {
     static func main() throws {
+        try checkFestivalCalendar()
         try checkRainVisibility()
         var shower = OceanAtmosphere.rain.snapshot!
         let offlineSlope = WeatherArtwork.rainSlope(wind: shower.crosswind, depth: 0.5)
@@ -23,6 +24,7 @@ struct WeatherAndSyncTest {
         }
         let legacy = Data(#"{"speed":0.8,"glyphSize":1.2,"brightness":0.9,"showClock":true,"useTwelveHourClock":true,"showBattery":true}"#.utf8)
         let migrated = try JSONDecoder().decode(OceanSettings.self, from: legacy)
+        precondition(migrated.events == .legacy, "Upgrades keep the original ocean")
         precondition(migrated.showClock && migrated.useTwelveHourClock && migrated.showBattery)
         precondition(!migrated.dynamicWeather && migrated.syncMonitors && migrated.energySaver)
         precondition(migrated.theme == .midnight && migrated.atmosphere == .classic)
@@ -245,7 +247,7 @@ struct WeatherAndSyncTest {
         }
     }
 
-    private static func render(time: Double, settings: OceanSettings, weather: WeatherSnapshot?, date: Date = Date(timeIntervalSince1970: 0), showStatus: Bool = true) -> Data {
+    private static func render(time: Double, settings: OceanSettings, weather: WeatherSnapshot?, date: Date = Date(timeIntervalSince1970: 1_700_000_000), showStatus: Bool = true) -> Data {
         let width = 640
         let height = 400
         let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
@@ -304,5 +306,82 @@ struct WeatherAndSyncTest {
         while !condition() && Date() < deadline {
             RunLoop.current.run(until: Date().addingTimeInterval(0.05))
         }
+    }
+}
+
+extension WeatherAndSyncTest {
+    private static func checkFestivalCalendar() throws {
+        let zone = TimeZone(identifier: "Asia/Bangkok")!
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = zone
+        func local(_ month: Int, _ day: Int, _ hour: Int, _ minute: Int, _ sec: Int = 0) -> Date {
+            calendar.date(from: DateComponents(year: month == 1 ? 2027 : 2026, month: month, day: day,
+                                               hour: hour, minute: minute, second: sec))!
+        }
+        var timeline = EventTimeline()
+        let active = EventPreferences()
+        func frame(_ date: Date, _ prefs: EventPreferences = EventPreferences()) -> FestivalFrame? {
+            OceanEvent.scheduled(at: date, preferences: prefs, timeZone: zone)
+        }
+        let eve = local(12, 24, 18, 0)
+        let midnight = local(1, 1, 0, 0)
+        precondition(OceanSettings.standard.events.automatic)
+        precondition(frame(eve.addingTimeInterval(-0.01)) == nil)
+        precondition(frame(eve)?.art == .sleigh && frame(eve.addingTimeInterval(17.95)) != nil)
+        precondition(frame(eve.addingTimeInterval(18)) == nil)
+        precondition(frame(eve.addingTimeInterval(240))?.seconds == 0)
+        precondition(frame(local(12, 25, 0, 0))?.art == .sleigh)
+        precondition(frame(local(12, 25, 6, 0)) == nil)
+        precondition(frame(local(12, 25, 18, 0))?.art == .sleigh)
+        precondition(frame(local(12, 26, 6, 0)) == nil)
+        precondition(frame(local(12, 31, 23, 54, 59)) == nil)
+        precondition(frame(local(12, 31, 23, 55))?.art == .fireworks)
+        precondition(frame(midnight.addingTimeInterval(-0.5))?.seconds == -0.5)
+        precondition(frame(midnight) == OceanEvent.newYear.preview(at: 5))
+        precondition(frame(midnight.addingTimeInterval(0.75))?.seconds == 0.75)
+        precondition(frame(local(1, 1, 0, 9, 40))?.art == .fireworks)
+        precondition(frame(local(1, 1, 0, 15)) == nil)
+        precondition(frame(midnight, .legacy) == nil)
+        for time in [-300.0, -51.24, -0.25, 0, 0.42, 1.92, 17, 28, 300, 900, 0] {
+            let instant = midnight.addingTimeInterval(time)
+            let resolved = timeline.frame(at: instant, preferences: active, zone: zone)
+            let reference = frame(instant)
+            precondition(resolved?.art == reference?.art)
+            precondition(abs((resolved?.seconds ?? 0) - (reference?.seconds ?? 0)) < 0.00001)
+        }
+        precondition(timeline.frame(at: midnight, preferences: active, zone: TimeZone(secondsFromGMT: 0)!) == nil)
+        let stable = frame(midnight.addingTimeInterval(28))
+        let alternate = frame(midnight.addingTimeInterval(44))
+        precondition(stable?.variation != alternate?.variation && stable?.seconds == alternate?.seconds)
+        let muted = EventPreferences(disabled: ["new-year"])
+        precondition(timeline.frame(at: midnight, preferences: muted, zone: zone) == nil)
+        precondition(frame(eve, EventPreferences(disabled: ["christmas"])) == nil)
+        precondition(frame(midnight, EventPreferences(disabled: ["new-year"])) == nil)
+        precondition(OceanEvent.scheduled(at: midnight, preferences: active, timeZone: TimeZone(secondsFromGMT: 0)!) == nil)
+        let special = OceanEvent(id: "one-off", name: "One-off", schedule: "2027", description: "Test flight", month: 1, day: 1, hour: 0,
+                                 year: 2027, duration: 18, priority: 90, art: .sleigh,
+                                 cues: [.init(start: 0, end: 18, interval: 18, length: 18)], previewStart: 0)
+        precondition(OceanEvent.scheduled(at: midnight, preferences: active, timeZone: zone,
+                                         rules: [.newYear, special])?.art == .sleigh)
+        precondition(special.frame(at: local(1, 1, 0, 0).addingTimeInterval(365 * 86400), calendar: calendar) == nil)
+        var options = OceanSettings.standard
+        options.events.disabled = ["christmas", "future-rule"]
+        let stored = try JSONEncoder().encode(options)
+        let restored = try JSONDecoder().decode(OceanSettings.self, from: stored)
+        precondition(restored.validated().events == options.events)
+        let stamp = Calendar.current.date(from: DateComponents(year: 2027, month: 1, day: 1, second: 1))!
+        options.showClock = false
+        options.showBattery = false
+        let scheduled = render(time: 42, settings: options, weather: nil, date: stamp)
+        precondition(scheduled == render(time: 42, settings: options, weather: nil, date: stamp, showStatus: false))
+        options.reflectionAmount = 0
+        let noGlare = render(time: 42, settings: options, weather: nil, date: stamp)
+        precondition(noGlare.prefix(640 * 92 * 4) == scheduled.prefix(640 * 92 * 4))
+        precondition(noGlare.suffix(640 * 250 * 4) != scheduled.suffix(640 * 250 * 4))
+        options.events.automatic = false
+        let plain = render(time: 42, settings: options, weather: nil, date: stamp)
+        precondition(plain.suffix(640 * 250 * 4) == noGlare.suffix(640 * 250 * 4))
+        precondition(plain != noGlare)
+        print("PASS: local holiday schedule, midnight, priority, migration, reflection and display sync")
     }
 }

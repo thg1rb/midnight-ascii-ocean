@@ -26,6 +26,9 @@ import QuartzCore
     let transition = CommandLine.arguments.contains("--transition")
     let fixedScene: OceanAtmosphere? = CommandLine.arguments.contains("--storm") ? .storm :
       (CommandLine.arguments.contains("--rain") ? .rain : nil)
+    let festival = CommandLine.arguments.contains("--fireworks") ? OceanEvent.newYear :
+      (CommandLine.arguments.contains("--christmas") ? OceanEvent.christmas : nil)
+    settings.events.automatic = false
     let frames = transition ? 320 : 180
     var times = [Double]()
     let start = CACurrentMediaTime()
@@ -36,7 +39,7 @@ import QuartzCore
           let scene: OceanAtmosphere = frame < 60 ? .cloudy : .rain
           renderer.draw(
             in: ctx, bounds: bounds, time: Double(frame) / 30, settings: settings,
-            weather: transition ? scene.snapshot : fixedScene?.snapshot, date: instant)
+            weather: transition ? scene.snapshot : fixedScene?.snapshot, date: instant, previewEvent: festival?.preview(at: Double(frame) / 30 + 4))
         }
       }
       if frame >= 30 { times.append((CACurrentMediaTime() - before) * 1000) }

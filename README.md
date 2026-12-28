@@ -6,10 +6,11 @@ A native macOS screen saver that turns a moving, three-dimensional ocean into AS
 
 ## Features
 
+- Local holiday schedules, individual toggles and an event timeline for Santa’s sleigh and New Year fireworks. [Preview both events](#seasonal-events).
 - A real-time procedural 3D ocean rendered with ASCII characters and a midnight-inspired color palette.
 - Calm, continuous motion at a target of 30 frames per second.
 - Six color themes, six curated presets, and adjustable wave speed, character size, and brightness.
-- A redesigned Settings interface with an animated live preview, palette swatches, and dedicated Appearance, Sky, Clock, Displays, Power, and Effects sections.
+- A redesigned Settings interface with an animated live preview, palette swatches, and dedicated Appearance, Sky, Clock, Displays, Power, Effects and Events sections.
 - Customizable digital clock with optional seconds and date, 24-hour or 12-hour (AM/PM) format, three type styles, three alignments, three colors, and adjustable size.
 - Dynamic Sky follows the Mac’s local time or displays a fixed sunrise, daylight, sunset, or starry night, with ASCII celestial art and warm reflections on the waves.
 - Optional live battery indicator showing charge level and charging status. On Macs without a detectable internal battery, the indicator stays hidden.
@@ -26,6 +27,25 @@ A native macOS screen saver that turns a moving, three-dimensional ocean into AS
 *Illustrative charging state.*
 
 </details>
+
+## Seasonal events
+
+| Christmas · 18:00:09 | New Year · 00:00:01 |
+| --- | --- |
+| ![Santa and three reindeer flying above the waves](docs/images/christmas.png) | ![Gold and mint ASCII fireworks reflecting on the sea](docs/images/new-year.png) |
+
+Open **Settings → Events**. Choose **Automatic**, check the holidays you want and click **Done**. Fresh installs start with both events enabled. Upgrades from earlier versions keep events off until you opt in. Choose **Off** to keep the regular ocean without losing individual selections.
+
+| Event | Local schedule | What to look for |
+| --- | --- | --- |
+| Christmas | Dec 24 and 25, 18:00 until 06:00 the next morning | A sleigh, gifts and three running reindeer cross the sky in 18 seconds every four minutes. |
+| New Year | Dec 31, 23:55 until Jan 1, 00:15 | Occasional launches, a midnight finale and progressively quieter bursts. The first firework opens at midnight. The water catches light from the sparks. |
+
+The ocean runs normally between appearances. Schedules use the Mac's local clock even with a fixed sky, simulated sky time or different wave speed. Each screen joins the same point in the show, including after wake, with space reserved for the clock and moon. The saver must already be running to see an event. Events work offline and never wake the computer. **Effects → Reflections** also controls firework reflections.
+
+Select an event and click **Play Event** for a 20-second rehearsal at any time, including when the schedule is off. New Year starts at 23:59:55 and crosses midnight five seconds in. Drag the timeline or pause **Live Preview** to inspect a frame. **Stop** restores the regular preview. Simulated dates never change the system clock or saved schedule.
+
+To add an occasion, register an entry in `OceanEvent.catalog` in `Sources/OceanEvents.swift`. Use a stable ID, local Gregorian start date, optional year, duration, priority, preview offset and repeating cues. Cue times are seconds relative to the anchor and end times are exclusive. Negative starts support countdowns. The highest-priority active cue wins, with catalog order breaking ties. Reuse an existing animation or extend `FestivalArt` and its renderer. Add calendar boundary and image tests for each new rule.
 
 ## Dynamic Weather
 
@@ -171,6 +191,7 @@ The scripts compile and ad-hoc sign the Apple Silicon bundles in `build/`. Insta
 Sources/
   OceanRenderer.swift           # Cached perspective geometry, ASCII rendering, clock, battery
   Weather.swift                 # Weather API, location and forecast cache
+  OceanEvents.swift             # Local festival calendar, sleigh, fireworks and wave reflections
   WeatherArtwork.swift          # Deterministic ASCII sky and weather effects
   MidnightASCIIOceanView.swift  # Native ScreenSaverView lifecycle and display sizing
   OceanPreferences.swift        # Settings persistence and native controls
@@ -188,11 +209,11 @@ build-settings.sh               # Build the companion application
 For example, after committing the changes for the next version:
 
 ```sh
-git tag -a v1.9.0 -m "Version 1.9.0"
-git push origin v1.9.0
+git tag -a v2.0.0 -m "Version 2.0.0"
+git push origin v2.0.0
 ```
 
-The workflow uses the tag to set the version in both bundles, builds for Apple Silicon, verifies the code signatures, renders a preview, and publishes the ZIP and `SHA256SUMS.txt` with generated release notes. Tags such as `v1.9.0-rc.1` are published as prereleases.
+The workflow uses the tag to set the version in both bundles, builds for Apple Silicon, verifies the code signatures, renders a preview, and publishes the ZIP and `SHA256SUMS.txt` with generated release notes. Tags such as `v2.0.0-rc.1` are published as prereleases.
 
 To test a build without publishing a release, open the **Build and release** workflow on the Actions tab and select **Run workflow** with publishing disabled (the default). If a tagged release needs to be retried using the current workflow, enter the existing version tag and enable **Publish or verify the release**. It checks out that tag, runs the same build and verification, and publishes the release if it does not exist. If it is already published, its existing download and checksum are verified. The default build uses the standard macOS Intel runner to cross-compile the Apple Silicon bundles, avoiding the constrained arm64 runner pool. Both release executables are checked for arm64 architecture and valid code signatures; renderer tests execute natively on the build host. For native Apple Silicon testing, select `macos-26` when dispatching the workflow manually. GitHub may still delay or cancel jobs when hosted runner capacity is exhausted.
 
@@ -202,7 +223,7 @@ The renderer can be exercised without running a lock-screen session:
 
 ```sh
 mkdir -p build
-xcrun swiftc -O Sources/Weather.swift Sources/WeatherArtwork.swift Sources/OceanRenderer.swift Tests/RenderPreview.swift \
+xcrun swiftc -O Sources/Weather.swift Sources/OceanEvents.swift Sources/WeatherArtwork.swift Sources/OceanRenderer.swift Tests/RenderPreview.swift \
   -framework AppKit -framework CoreText -framework IOKit \
   -o build/render-preview
 build/render-preview build/preview.png 1512 982 1 1 clock 24h actual
@@ -219,7 +240,7 @@ build/render-preview build/sunset.png 1512 982 1 1 clock 24h charging none midni
 The deterministic weather and synchronization check also validates settings migration, themes, presets, dynamic sky, and clock customization:
 
 ```sh
-xcrun swiftc -O Sources/Weather.swift Sources/WeatherArtwork.swift Sources/OceanRenderer.swift Tests/WeatherAndSyncTest.swift \
+xcrun swiftc -O Sources/Weather.swift Sources/OceanEvents.swift Sources/WeatherArtwork.swift Sources/OceanRenderer.swift Tests/WeatherAndSyncTest.swift \
   -framework AppKit -framework CoreText -framework IOKit \
   -o build/weather-sync-test
 build/weather-sync-test
@@ -240,7 +261,7 @@ build/bundle-test "$PWD/build/Midnight ASCII Ocean.saver" "$PWD/build"
 Run the preview lifecycle test in a macOS desktop session. It drives AppKit visibility notifications and checks that the preview stops, resumes and supports time scrubbing while paused.
 
 ```sh
-xcrun swiftc -O Sources/{Weather,WeatherArtwork,OceanRenderer,OceanPreferences}.swift Tests/PreviewLifecycleTest.swift \
+xcrun swiftc -O Sources/{Weather,OceanEvents,WeatherArtwork,OceanRenderer,OceanPreferences}.swift Tests/PreviewLifecycleTest.swift \
   -framework AppKit -framework ScreenSaver -framework CoreText -framework IOKit -o build/preview-test
 build/preview-test
 ```
@@ -248,13 +269,15 @@ build/preview-test
 For a repeatable offscreen comparison, run the benchmark with one or two connected displays. It samples the display dimensions and backing scales, warms up for 30 frames, and reports mean and p95 render time for 150 more frames at a target of 30 FPS. This measures CPU-side rendering and excludes window compositing.
 
 ```sh
-xcrun swiftc -O Sources/{Weather,WeatherArtwork,OceanRenderer}.swift Tests/RendererBenchmark.swift \
+xcrun swiftc -O Sources/{Weather,OceanEvents,WeatherArtwork,OceanRenderer}.swift Tests/RendererBenchmark.swift \
   -framework AppKit -framework CoreText -framework IOKit -o build/renderer-benchmark
 /usr/bin/time -l build/renderer-benchmark 1
 /usr/bin/time -l build/renderer-benchmark 2
 build/renderer-benchmark 1 --rain
 build/renderer-benchmark 2 --storm
 ```
+
+Benchmark seasonal artwork with `build/renderer-benchmark 2 --fireworks` or `build/renderer-benchmark 2 --christmas`. To render a holiday frame without changing the Mac's clock, set `OCEAN_PREVIEW_EVENT=christmas` or `OCEAN_PREVIEW_EVENT=new-year` and `OCEAN_PREVIEW_SECOND=6.2` when running the render-preview test utility.
 
 ## Uninstall
 

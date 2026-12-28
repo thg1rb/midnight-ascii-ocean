@@ -31,7 +31,7 @@ static NSData *SnapshotOcean(NSView *view) {
 
 static void CollectControls(NSView *view, NSMutableArray<NSSlider *> *sliders,
                             NSMutableDictionary<NSString *, NSButton *> *buttons) {
-    if ([view isKindOfClass:NSSlider.class] && ![view.identifier isEqualToString:@"sky-preview-time"]) [sliders addObject:(NSSlider *)view];
+    if ([view isKindOfClass:NSSlider.class] && ![view.identifier isEqualToString:@"event-timeline"] && ![view.identifier isEqualToString:@"sky-preview-time"]) [sliders addObject:(NSSlider *)view];
     if ([view isKindOfClass:NSButton.class]) buttons[((NSButton *)view).title] = (NSButton *)view;
     for (NSView *child in view.subviews) CollectControls(child, sliders, buttons);
 }
@@ -161,7 +161,7 @@ int main(int argc, const char *argv[]) {
         [clockPosition selectItemAtIndex:2];
         [NSApp sendAction:clockPosition.action to:clockPosition.target from:clockPosition];
         NSSegmentedControl *sections = FindSections(sheet.contentView);
-        if (!sections || sections.segmentCount != 6) return 23;
+        if (!sections || sections.segmentCount != 7) return 23;
         sections.selectedSegment = 1;
         [NSApp sendAction:sections.action to:sections.target from:sections];
         Pump(0.08);
@@ -192,6 +192,44 @@ int main(int argc, const char *argv[]) {
         [(NSButton *)buttons[@"Reset Effects"] performClick:nil];
         for (NSSlider *slider in effects) if (slider.doubleValue != 1) return 45;
         [Snapshot(sheet.contentView) writeToFile:[output stringByAppendingPathComponent:@"settings-effects.png"] atomically:YES];
+        sections.selectedSegment = 6;
+        [NSApp sendAction:sections.action to:sections.target from:sections];
+        Pump(0.1);
+        NSPopUpButton *festival = FindPopUp(sheet.contentView, @"Event preview");
+        NSPopUpButton *schedule = FindPopUp(sheet.contentView, @"Event schedule");
+        NSSlider *eventTime = (NSSlider *)FindView(sheet.contentView, @"event-timeline");
+        if (!festival || !schedule || !eventTime || !buttons[@"Play Event"] || !buttons[@"Stop"]) return 52;
+        NSInteger originalSchedule = schedule.indexOfSelectedItem;
+        [schedule selectItemAtIndex:1];
+        [NSApp sendAction:schedule.action to:schedule.target from:schedule];
+        NSButton *santa = (NSButton *)FindView(sheet.contentView, @"event-christmas");
+        NSButton *fireworks = (NSButton *)FindView(sheet.contentView, @"event-new-year");
+        if (!santa || !fireworks || santa.enabled || fireworks.enabled) return 53;
+        // Exercise changing modes; playback must work even with scheduling off.
+        [schedule selectItemAtIndex:0];
+        [NSApp sendAction:schedule.action to:schedule.target from:schedule];
+        if (!santa.enabled || !fireworks.enabled) return 59;
+        [schedule selectItemAtIndex:1];
+        [NSApp sendAction:schedule.action to:schedule.target from:schedule];
+        [(NSButton *)buttons[@"Play Event"] performClick:nil];
+        if (![buttons[@"Stop"] isEnabled]) return 54;
+        [(NSButton *)buttons[@"Pause"] performClick:nil];
+        if (!eventTime.enabled) return 60;
+        for (NSInteger i = 0; i < 2; i++) {
+            [festival selectItemAtIndex:i];
+            [NSApp sendAction:festival.action to:festival.target from:festival];
+            eventTime.doubleValue = i == 0 ? 9 : 6.2;
+            [NSApp sendAction:eventTime.action to:eventTime.target from:eventTime];
+        Pump(0.1);
+            [Snapshot(livePreview) writeToFile:[output stringByAppendingPathComponent:
+                i == 0 ? @"sleigh.png" : @"fireworks.png"] atomically:YES];
+        }
+        [Snapshot(sheet.contentView) writeToFile:[output stringByAppendingPathComponent:@"settings-events.png"] atomically:YES];
+        [(NSButton *)buttons[@"Stop"] performClick:nil];
+        if ([buttons[@"Stop"] isEnabled] || eventTime.doubleValue != 0) return 55;
+        [schedule selectItemAtIndex:originalSchedule];
+        [NSApp sendAction:schedule.action to:schedule.target from:schedule];
+        [(NSButton *)buttons[@"Pause"] performClick:nil];
         sections.selectedSegment = 0;
         [NSApp sendAction:sections.action to:sections.target from:sections];
         NSData *previewFirst = Snapshot(livePreview);
@@ -229,6 +267,18 @@ int main(int argc, const char *argv[]) {
         display = FindPopUp(sheet.contentView, @"Status display");
         if (display.indexOfSelectedItem != originalDisplay || [buttons[@"Now"] isEnabled]) return 30;
         [display selectItemAtIndex:1];
+        schedule = FindPopUp(sheet.contentView, @"Event schedule");
+        if (schedule.indexOfSelectedItem != originalSchedule) return 56;
+        [schedule selectItemAtIndex:0];
+        [NSApp sendAction:schedule.action to:schedule.target from:schedule];
+        NSButton *xmasToggle = (NSButton *)FindView(sheet.contentView, @"event-christmas");
+        NSButton *yearToggle = (NSButton *)FindView(sheet.contentView, @"event-new-year");
+        if (!xmasToggle.enabled || !yearToggle.enabled) return 57;
+        NSInteger originalXmas = xmasToggle.state;
+        NSInteger originalYear = yearToggle.state;
+        xmasToggle.state = NSControlStateValueOff;
+        yearToggle.state = NSControlStateValueOn;
+        [NSApp sendAction:xmasToggle.action to:xmasToggle.target from:xmasToggle];
         NSArray *originalValues = [sliders valueForKey:@"doubleValue"];
         NSInteger originalSeconds = [buttons[@"Show seconds"] state];
         NSInteger originalDate = [buttons[@"Show date"] state];
@@ -302,6 +352,15 @@ int main(int argc, const char *argv[]) {
             [(NSButton *)buttons[@"Show date"] state] != NSControlStateValueOn) return 17;
         if (FindPopUp(reopened.contentView, @"Status display").indexOfSelectedItem != 1) return 31;
         [FindPopUp(reopened.contentView, @"Status display") selectItemAtIndex:originalDisplay];
+        schedule = FindPopUp(reopened.contentView, @"Event schedule");
+        xmasToggle = (NSButton *)FindView(reopened.contentView, @"event-christmas");
+        yearToggle = (NSButton *)FindView(reopened.contentView, @"event-new-year");
+        if (!schedule || schedule.indexOfSelectedItem != 0 || xmasToggle.state != NSControlStateValueOff ||
+            yearToggle.state != NSControlStateValueOn) return 58;
+        [schedule selectItemAtIndex:originalSchedule];
+        xmasToggle.state = originalXmas;
+        yearToggle.state = originalYear;
+        [NSApp sendAction:schedule.action to:schedule.target from:schedule];
         for (NSSlider *slider in sliders) if (fabs(slider.doubleValue - slider.maxValue) > 0.001) return 9;
         for (NSUInteger i = 0; i < sliders.count; i++) {
             [(NSSlider *)sliders[i] setDoubleValue:[originalValues[i] doubleValue]];

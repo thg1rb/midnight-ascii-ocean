@@ -25,6 +25,7 @@ final class MidnightASCIIOceanView: ScreenSaverView {
 
     private var frameInterval: CFTimeInterval = 1.0 / 30.0
     private var lastDrawTime: CFTimeInterval = 0
+    private var wallTime = Date()
     private var phase = 7.2
     private var previousTick: CFTimeInterval = 0
     private var lastSettingsCheck: CFTimeInterval = 0
@@ -50,6 +51,7 @@ final class MidnightASCIIOceanView: ScreenSaverView {
     override func startAnimation() {
         guard !isAnimating else { return }
         refreshSettings(force: true)
+        wallTime = Date()
         previousTick = CACurrentMediaTime()
         if settings.syncMonitors { phase = previousTick * settings.speed + 7.2 }
         lastDrawTime = 0
@@ -119,6 +121,7 @@ final class MidnightASCIIOceanView: ScreenSaverView {
 
         if frameInterval != 1 / targetRate { updateRate(at: now) }
         if now - lastDrawTime >= frameInterval * 0.9 {
+            wallTime = Date()
             lastDrawTime = now
             needsDisplay = true
         }
@@ -150,7 +153,7 @@ final class MidnightASCIIOceanView: ScreenSaverView {
 
     override func draw(_ dirtyRect: NSRect) {
         guard let context = NSGraphicsContext.current?.cgContext else { return }
-        renderer.draw(in: context, bounds: bounds, time: phase, settings: settings, weather: weather, showStatus: showStatus)
+        renderer.draw(in: context, bounds: bounds, time: phase, settings: settings, weather: weather, date: wallTime, showStatus: showStatus)
     }
 
     override var hasConfigureSheet: Bool { true }

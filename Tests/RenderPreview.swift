@@ -65,12 +65,22 @@ struct RenderPreview {
         if arguments.count > 16 { settings.clock.seconds = arguments[16] != "minutes" }
         if arguments.count > 17, let size = Double(arguments[17]) { settings.clock.size = size }
         if arguments.count > 18, let color = ClockColor(rawValue: arguments[18]) { settings.clock.color = color }
+        // Explicit offline fixtures keep all render checks independent of the host date.
+        settings.events.automatic = false
+        let scene = ProcessInfo.processInfo.environment["OCEAN_PREVIEW_EVENT"].flatMap { id in
+            OceanEvent.catalog.first { $0.id == id }
+        }
+        let offset = Double(ProcessInfo.processInfo.environment["OCEAN_PREVIEW_SECOND"] ?? "9") ?? 9
+        let frames = scene == nil ? 60 : 1
+        let reference = Calendar(identifier: .gregorian).date(from: DateComponents(year: 2027, month: 1, day: 1))!
+        let simulated = reference.addingTimeInterval(scene?.art == .sleigh ? -21600 + offset : offset - 5)
         let start = CFAbsoluteTimeGetCurrent()
-        for frame in 0..<60 {
-            renderer.draw(in: context, bounds: bounds, time: 8 + Double(frame) / 30 * settings.speed, settings: settings, weather: weather)
+        for frame in 0..<frames {
+            renderer.draw(in: context, bounds: bounds, time: 8 + Double(frame) / 30 * settings.speed, settings: settings,
+                          weather: weather, date: scene == nil ? Date() : simulated, previewEvent: scene?.preview(at: offset))
         }
         let elapsed = CFAbsoluteTimeGetCurrent() - start
-        print("Rendered 60 frames at \(width)x\(height): \(String(format: "%.1f", 60 / elapsed)) FPS (offscreen)")
+        print(String(format: "Rendered %d frames at %dx%d: %.1f FPS (offscreen)", frames, width, height, Double(frames) / elapsed))
         let image = context.makeImage()!
         let url = URL(fileURLWithPath: arguments[1])
         let destination = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil)!
