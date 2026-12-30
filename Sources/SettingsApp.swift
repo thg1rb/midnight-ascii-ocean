@@ -6,6 +6,8 @@ struct SettingsApp {
         let app = NSApplication.shared
         app.setActivationPolicy(.regular)
         let controller = OceanOptionsController(standalone: true)
+        let updater = OceanUpdater()
+        updater.attach(to: controller.window)
         DispatchQueue.main.async {
             controller.window.isRestorable = false
             controller.window.center()
@@ -13,6 +15,6 @@ struct SettingsApp {
             controller.window.orderFrontRegardless()
             app.activate(ignoringOtherApps: true)
         }
-        withExtendedLifetime(controller) { app.run() }
+        withExtendedLifetime((controller, updater)) { app.run() }
     }
 }

@@ -99,6 +99,12 @@ On older macOS versions, search System Settings for **Screen Saver**. For automa
 
 The release is signed ad hoc and is not notarized by Apple. The release includes a SHA-256 checksum to verify the downloaded ZIP. If macOS blocks the downloaded software, review Apple's [guidance on opening downloaded apps](https://support.apple.com/en-us/102445). Alternatively, build the screen saver locally from the source code.
 
+### Software updates
+
+Open **Updates…** in the Settings title bar to see the installed user screen saver and Settings versions. **Check for Updates…** contacts GitHub and asks before installation. Starting with 2.1.0, you can enable **Automatically install stable updates** to check on launch and hourly while Settings is open, once 24 hours have elapsed since the last successful check. Failed checks retry the next hour. The screen saver itself makes no update requests. Install 2.1.0 manually first if using an older version.
+
+The updater requires both bundles in writable locations (user screen saver and Settings in Applications). It verifies the arm64 ZIP against GitHub's SHA-256 asset digest and checks both bundle IDs, versions and ad hoc signatures. This relies on GitHub and repository access controls for publisher trust. Reopen Settings after updating. A running saver loads the new code when its host reloads it. Preferences are stored separately.
+
 ## Customize
 
 Choose **Options** beside Midnight ASCII Ocean in System Settings, or launch **Midnight ASCII Ocean Settings** from Applications. The five sections group appearance, sky and weather, clock and battery, connected displays, and power preferences. The live preview uses the same animated renderer as the screen saver at 15 FPS; any edits appear immediately. Use **Pause** to hold the waves and clock while adjusting options, **Done** to save, or **Cancel** to discard your edits.
